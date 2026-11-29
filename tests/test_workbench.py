@@ -382,12 +382,16 @@ class AgentServer(unittest.TestCase):
             self.call(6, "what_if", strategy="Gap fade", values={"spread": 250}),
             self.call(7, "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="more signals pass"),
             self.call(8, "proposals"),
+            self.call(13, "signals", strategy="gap fade", outcome="nonsense"),
+            self.call(14, "signals", session="2030-13-45"),
+            self.call(15, "what_if", strategy="gap fade", exit={"stop_pct": 33}),
+            self.call(16, "what_if", strategy="gap fade", by_session=True),
             {"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "workbench://graph.ttl"}},
             {"jsonrpc": "2.0", "id": 10, "method": "resources/subscribe", "params": {"uri": "workbench://summary"}},
             {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "approve", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 12, "method": "no/such"})
         by_id = {r["id"]: r for r in replies}
-        self.assertEqual(len(replies), 12, "the notification gets no reply")
+        self.assertEqual(len(replies), 16, "the notification gets no reply")
         init = by_id[1]["result"]
         self.assertEqual((init["protocolVersion"], init["capabilities"]["resources"]["subscribe"]), ("2025-03-26", True))
         names = [t["name"] for t in by_id[2]["result"]["tools"]]
@@ -398,6 +402,10 @@ class AgentServer(unittest.TestCase):
         self.assertIn("momentum.gap", [t["name"] for r in text(3)["strategies"][1]["rules"] for t in r["thresholds"]])
         self.assertTrue(0 < text(4)["returned"] <= 3 and all(s["outcome"] == "taken" for s in text(4)["signals"]))
         self.assertGreater(text(5)["newly_taken"], 0)
+        self.assertTrue("by_session" not in text(5) and "after_tax_rule" in text(5) and len(text(16)["by_session"]) == 3)
+        self.assertNotIn("\n", by_id[5]["result"]["content"][0]["text"], "tool results are compact")
+        for i, part in ((13, "outcomes are:"), (14, "no session"), (15, "null means none")):
+            self.assertTrue(by_id[i]["result"]["isError"] and part in by_id[i]["result"]["content"][0]["text"], by_id[i])
         self.assertTrue(by_id[6]["result"]["isError"] and "outside the range" in by_id[6]["result"]["content"][0]["text"])
         self.assertEqual(text(7)["recorded"]["by"], "test client")
         self.assertEqual([(p["status"], p["decision"]) for p in text(8)], [("proposed", None)])

@@ -137,10 +137,12 @@ class Config:
     applied: tuple = ()           # what was read from approved.json, as sentences for the build log
 
     def strategy(self, name):
+        """By name: exactly, else ignoring case when that picks out one strategy."""
         for s in self.strategies:
             if s.name == name:
                 return s
-        return None
+        loose = [s for s in self.strategies if isinstance(name, str) and s.name.lower() == name.strip().lower()]
+        return loose[0] if len(loose) == 1 else None
 
     def session(self, stamp: dt.datetime):
         """(session date as YYYY-MM-DD, minute of that date). With a rollover, an evening timestamp belongs to the

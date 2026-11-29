@@ -56,8 +56,8 @@ def exit_index(st: Strategy, exit=None):
     time = parse_clock(exit["time"], "exit time") if "time" in exit else st.exit.time
     for name, value, grid in (("stop_pct", stop, st.stops), ("target_pct", target, st.targets), ("time", time, st.times)):
         if value not in grid:
-            shown = [clock(v) for v in grid] if name == "time" else ["none" if v is None else v for v in grid]
-            raise ConfigError(f"exit {name} is not in the strategy's exit grid; choose one of {shown}")
+            shown = ", ".join(clock(v) if name == "time" else "null" if v is None else f"{v:g}" for v in grid)
+            raise ConfigError(f"exit {name} is not in the strategy's exit grid; choose one of: {shown}" + (" (null means none)" if None in grid else ""))
     return (st.stops.index(stop) * len(st.targets) + st.targets.index(target)) * len(st.times) + st.times.index(time)
 
 
@@ -96,7 +96,7 @@ def check_values(st: Strategy, values):
     return out
 
 
-def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True):
+def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True):
     """Score a set of threshold changes (and optionally another exit) against the log.
 
     Returns the as-logged and proposed totals, how many signals change, and the result session by session."""
@@ -126,5 +126,6 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 newly_taken=sum(1 for r, o in after if o == "taken" and r["o"] != "taken"),
                 newly_stopped=sum(1 for r, o in after if o != "taken" and r["o"] == "taken"), changed=moved,
                 sessions_better=sum(1 for s in sessions if s["proposed_net"] > s["as_logged_net"] + 0.005),
-                sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), by_session=sessions,
+                sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), **({"by_session": sessions} if by_session else {}),
+                after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",
                 caution="Scored on the same sessions the change was chosen from. This is a model on minute bars, not an account.")
