@@ -11,11 +11,14 @@ What it cannot do: approve a proposal, change the configuration, or reach a brok
 """
 from __future__ import annotations
 
+import collections
+import datetime as dt
 import hmac
 import json
 import secrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -81,8 +84,9 @@ class RpcError(Exception):
 class Workbench:
     """The configuration and data behind a server, reloaded when a file it was read from changes."""
 
-    def __init__(self, config_path):
+    def __init__(self, config_path, read_only=False):
         self.path = Path(config_path).resolve()
+        self.read_only = read_only                           # no `propose` tool: a session can look, and nothing else
         self.lock = threading.Lock()
         self.stamp = self.config = self.data = None
 
@@ -192,6 +196,8 @@ class Workbench:
             cfg, data = self.fresh()
             return whatif.evaluate(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"),
                                    by_session=bool(args.get("by_session")))
+        if name == "propose" and self.read_only:
+            raise RpcError(-32602, "this server is read-only: there is no 'propose' tool")
         if name == "propose":
             cfg, data = self.fresh()
             doc = proposals.submit(cfg, data, args.get("strategy"), args.get("changes"), args.get("exit"), args.get("reason", ""), args.get("by") or client)
@@ -238,11 +244,13 @@ class Session:
             self.client = str(info.get("name") or "an agent")[:100]
             asked = params.get("protocolVersion")
             return dict(protocolVersion=asked if asked in PROTOCOLS else PROTOCOLS[0], capabilities=dict(tools={}, resources=dict(subscribe=True)),
-                        serverInfo=dict(name="signal-workbench", version=__version__), instructions=INSTRUCTIONS)
+                        serverInfo=dict(name="signal-workbench", version=__version__),
+                        instructions=INSTRUCTIONS.split(" To suggest a change")[0] + " This server is read-only: there is no way to propose a change through it."
+                        if self.wb.read_only else INSTRUCTIONS)
         if method == "ping":
             return {}
         if method == "tools/list":
-            return dict(tools=TOOLS)
+            return dict(tools=[t for t in TOOLS if not (self.wb.read_only and t["name"] == "propose")])
         if method == "tools/call":
             try:
                 out = self.wb.call(params.get("name"), params.get("arguments") or {}, self.client)
@@ -267,7 +275,7 @@ class Session:
         raise RpcError(-32601, f"method {method!r} is not supported")
 
 
-def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0):
+def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0, read_only=False):
     """One session over stdin/stdout, one JSON message a line. With `watch_seconds`, a subscribed client is told when
     the data behind a resource changes."""
     if stdin is None and stdout is None:
@@ -275,7 +283,7 @@ def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0):
         sys.stdin.reconfigure(encoding="utf-8")
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
-    wb = Workbench(config_path)
+    wb = Workbench(config_path, read_only)
     wb.warm()
     session, out_lock, stop = Session(wb), threading.Lock(), threading.Event()
 
@@ -315,14 +323,41 @@ def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0):
     return 0
 
 
-def make_http_server(config_path, port, token, host="127.0.0.1"):
+class Limiter:
+    """At most `per_minute` requests in any minute, for the whole server. One trader's assistant never comes near it;
+    a loop gone wrong, or someone guessing at the key, does."""
+
+    def __init__(self, per_minute):
+        self.per_minute, self.times, self.lock = per_minute, collections.deque(), threading.Lock()
+
+    def allow(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            while self.times and now - self.times[0] >= 60:
+                self.times.popleft()
+            if self.per_minute and len(self.times) >= self.per_minute:
+                return False
+            self.times.append(now)
+            return True
+
+
+def make_http_server(config_path, port, token, host="127.0.0.1", read_only=False, per_minute=240, access_log=None):
     """An HTTP server speaking MCP's Streamable HTTP transport in its simplest form: each POST of one JSON-RPC message
     gets one JSON answer. There is no server-to-client stream, so no change notifications over HTTP.
 
     The address is http://<host>:<port>/mcp/<token>. The token is the only thing that lets a client in."""
-    wb = Workbench(config_path)
+    wb = Workbench(config_path, read_only)
     wb.warm()
     session = Session(wb)                                    # no per-client state is kept over HTTP
+    limiter, log_lock = Limiter(per_minute), threading.Lock()
+
+    def record(handler, status, what=""):
+        """One line per request: when, from where, what was asked, the answer's status. Never the path: it holds the key."""
+        if access_log is None:
+            return
+        line = f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {handler.client_address[0]} {handler.command} {status} {what}".rstrip()
+        with log_lock, open(access_log, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "signal-workbench/" + __version__
@@ -346,15 +381,31 @@ def make_http_server(config_path, port, token, host="127.0.0.1"):
             given = path[len("/mcp/"):] if path.startswith("/mcp/") else (bearer if path == "/mcp" else "")
             return bool(given) and hmac.compare_digest(given.encode(), token.encode())
 
-        def do_GET(self):
-            self._send(405 if self._allowed() else 404)      # no stream is offered; an unknown path says nothing
+        def _refuse(self):
+            """Too many requests, or no key: answer and say True. Checked before anything is read or computed."""
+            if not limiter.allow():
+                self.send_response(429)
+                self.send_header("Retry-After", "30")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                record(self, 429)
+                return True
+            if not self._allowed():
+                self._send(404)
+                record(self, 404, "no key")
+                return True
+            return False
 
-        def do_DELETE(self):
-            self._send(405 if self._allowed() else 404)
+        def do_GET(self):
+            if not self._refuse():
+                self._send(405)                              # no stream is offered
+                record(self, 405)
+
+        do_DELETE = do_GET
 
         def do_POST(self):
-            if not self._allowed():
-                return self._send(404)
+            if self._refuse():
+                return
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 < length <= 1_000_000:
@@ -362,21 +413,45 @@ def make_http_server(config_path, port, token, host="127.0.0.1"):
                 msg = json.loads(self.rfile.read(length).decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 return self._send(400, dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="not JSON")))
-            replies = [r for r in (session.handle(m) for m in (msg if isinstance(msg, list) else [msg])) if r is not None]
+            messages = msg if isinstance(msg, list) else [msg]
+            replies = [r for r in (session.handle(m) for m in messages) if r is not None]
+            asked = ",".join(str(m.get("method")) + (":" + str((m.get("params") or {}).get("name")) if m.get("method") == "tools/call" else "")
+                             for m in messages if isinstance(m, dict))[:200]
             if not replies:
-                return self._send(202)
+                self._send(202)
+                return record(self, 202, asked)
             self._send(200, replies if isinstance(msg, list) else replies[0])
+            record(self, 200, asked)
 
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def token_for(config_path):
-    """The access token for the HTTP server: kept beside the configuration so the address stays the same between runs."""
+def token_for(config_path, new=False):
+    """The access token for the HTTP server: kept beside the configuration so the address stays the same between runs.
+    With `new`, the old one is thrown away: every address handed out before stops working."""
     file = Path(config_path).resolve().parent / ".workbench-agent-token"
-    if file.exists():
+    if file.exists() and not new:
         token = file.read_text(encoding="utf-8").strip()
         if len(token) >= 32:
             return token
     token = secrets.token_urlsafe(32)
     file.write_text(token + "\n", encoding="utf-8")
     return token
+
+def connect_text(config_path, read_only=False):
+    """What to paste into a desktop app so it starts this server itself. Uses this Python and the full path of the
+    configuration, so it works whatever folder the app starts in."""
+    args = ["-m", "signal_workbench", "serve", str(Path(config_path).resolve())] + (["--read-only"] if read_only else [])
+    entry = dict(command=sys.executable, args=args)
+    import os
+    if os.environ.get("PYTHONPATH"):
+        entry["env"] = {"PYTHONPATH": os.environ["PYTHONPATH"]}     # where your own adapters are found
+    quoted = " ".join(f'"{a}"' if " " in a else a for a in [sys.executable] + args)
+    return ("Claude Desktop: Settings > Developer > Edit Config, and add this inside \"mcpServers\" (then restart the app):\n\n"
+            + json.dumps({"signal-workbench": entry}, indent=2) + "\n\n"
+            "Claude Code, in the project folder:\n\n"
+            f"  claude mcp add signal-workbench -- {quoted}\n\n"
+            "Any other app that starts a local MCP server: give it the same command and arguments.\n"
+            + ("This connection is read-only: the session can look and run what-ifs, and cannot propose.\n" if read_only else
+               "The session can read, run what-ifs and propose. It cannot approve or change anything. Add --read-only to remove proposing.\n")
+            + "For a chat app that connects to an address instead, see docs/agents.md.")

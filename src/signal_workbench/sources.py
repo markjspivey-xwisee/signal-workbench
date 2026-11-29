@@ -12,8 +12,11 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import gzip
+import hashlib
 import importlib
 import io
+import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -154,6 +157,14 @@ class CsvBars:
             rows.sort()
         return out
 
+    def fingerprint(self, date):
+        """What the bars of this date were read from. While it stays the same, bars already read are reused."""
+        if self.path.is_dir():
+            files = [f for f in (self.path / f"{date}.csv", self.path / f"{date}.csv.gz") if f.exists()][:1]
+        else:
+            files = [self.path]
+        return [[f.name, f.stat().st_mtime_ns, f.stat().st_size] for f in files]
+
     def bars(self, date, symbols):
         symbols = set(symbols)
         if self.path.is_dir():
@@ -182,6 +193,53 @@ class CsvTrades:
             for row in reader:
                 yield Trade(signal_id=(row["signal_id"] or "").strip(), pnl=_float(row.get("pnl")), quantity=_float(row.get("quantity")),
                             entry_price=_float(row.get("entry_price")), exit_price=_float(row.get("exit_price")), fees=_float(row.get("fees")) or 0.0)
+
+
+class CachedBars:
+    """Keeps the bars an adapter returned, one file per session date, and reuses them while the adapter's
+    `fingerprint(date)` is unchanged. Reading whole-market minute files is the slow part of a build; this makes the
+    second build, and every start of the agent server, quick. An adapter without `fingerprint` is never cached."""
+
+    VERSION = 1
+
+    def __init__(self, inner, folder):
+        self.inner, self.folder = inner, Path(folder)
+
+    def bars(self, date, symbols):
+        symbols = set(symbols)
+        try:
+            mark = json.loads(json.dumps(self.inner.fingerprint(date)))
+        except Exception:                                    # noqa: BLE001  an adapter that cannot say: read it afresh
+            return self.inner.bars(date, symbols)
+        file = self.folder / f"bars_{date}.json"
+        have = {}
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+            if doc.get("version") == self.VERSION and doc.get("fingerprint") == mark:
+                have = doc["bars"]
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+        need = symbols - set(have)
+        if need:
+            got = self.inner.bars(date, need)
+            have.update({s: [list(row) for row in got.get(s, ())] for s in need})
+            try:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                tmp = file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(dict(version=self.VERSION, fingerprint=mark, bars=have), separators=(",", ":")), encoding="utf-8")
+                os.replace(tmp, file)
+            except OSError:
+                pass                                         # a cache that cannot be written is only a slower build
+        return {s: [tuple(row) for row in have.get(s, ())] for s in symbols}
+
+
+def cached(bars_source, source: Source | None, config: Config):
+    """Wrap a bars adapter in the cache when the configuration keeps one and the adapter can fingerprint its data."""
+    if bars_source is None or not config.cache or not hasattr(bars_source, "fingerprint"):
+        return bars_source
+    key = hashlib.sha256(json.dumps([source.adapter, str(source.path), sorted(source.options.items()), str(config.timezone), config.rollover],
+                                    default=str).encode()).hexdigest()[:12]
+    return CachedBars(bars_source, config.resolve(config.cache) / key)
 
 
 BUILTIN = {"signals": {"csv": CsvSignals}, "bars": {"csv": CsvBars}, "trades": {"csv": CsvTrades}}

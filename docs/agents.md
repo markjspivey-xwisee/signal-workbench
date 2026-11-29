@@ -53,19 +53,31 @@ approved value into live trading stays a separate, deliberate step of your own.
 Read the evidence the way you would read a salesman's chart: the change was chosen by looking at the same sessions
 it is scored on. Every answer the server gives says so.
 
+## Two ways to run it
+
+| | Local, for yourself | Reachable from outside |
+|---|---|---|
+| Who connects | a desktop app on your own computer | a chat product's servers, or other people |
+| Command | `signal-workbench serve workbench.toml` | `signal-workbench serve workbench.toml --http 8765 --read-only` |
+| What the session can do | read, what-if, propose | read and what-if only |
+| What protects it | nothing leaves the computer | the key in the address, the request limit, the log |
+
+Proposing is for the person who owns the workbench. Anything reachable from outside should be `--read-only`: it
+removes the `propose` tool altogether, so a session can only look.
+
 ## Connecting
 
 ### A desktop app that starts the server itself
 
-Claude Desktop, Claude Code and similar apps start a local MCP server and talk to it over stdin and stdout. Give
-them this command:
+This is the simple case and the private one. Nothing listens on the network.
 
 ```
-signal-workbench serve /full/path/to/workbench.toml
+signal-workbench connect workbench.toml
 ```
 
-For Claude Code: `claude mcp add signal-workbench -- signal-workbench serve /full/path/to/workbench.toml`. A session
-connected this way may subscribe to a resource and is told when the data behind it changes.
+prints exactly what to paste into Claude Desktop's configuration and the one-line command for Claude Code, with the
+full paths filled in. Add `--read-only` there too if you want a session that cannot propose. A session connected this
+way may subscribe to a resource and is told when the data behind it changes.
 
 ### A client that connects to an address
 
@@ -75,30 +87,47 @@ signal-workbench serve workbench.toml --http 8765
 
 prints an address of the form `http://127.0.0.1:8765/mcp/<key>`. The key is a long random string kept in
 `.workbench-agent-token` beside the configuration, so the address is the same on every run. Anyone who has the
-address can read the workbench and write proposals; treat it like a password, and delete the file to change it.
-A client may instead send the key as `Authorization: Bearer <key>` to `/mcp`.
+address can use the server; treat it like a password. A client may instead send the key as
+`Authorization: Bearer <key>` to `/mcp`.
+
+| Option | What it does |
+|---|---|
+| `--read-only` | no `propose` tool |
+| `--new-key` | throws the key away and makes a new one; every address handed out before stops working |
+| `--per-minute N` | refuses more than N requests in any minute, wrong keys included (default 240; 0 = no limit) |
+| `--log FILE` | appends one line per request: time, caller's address, what was asked, the status. Never the key |
+| `--host ADDRESS` | listen somewhere other than this computer only. Plain HTTP is not encrypted: put HTTPS in front |
 
 Over HTTP every request gets one answer. There is no stream from server to client, so no change notifications.
 
 ### Claude and ChatGPT in the browser or on a phone
 
-Those connect from the vendor's servers, not from your computer, so they need a public `https://` address. This
-server listens on your own computer over plain HTTP. To use it from there you would put an HTTPS tunnel or reverse
-proxy in front of it and give the chat product the resulting address with `/mcp/<key>` on the end.
+Those connect from the vendor's servers, not from your computer, so they need a public `https://` address that
+reaches your machine. The project does not run one for you, and should not: your signals stay on your computer.
+You open your own tunnel:
 
-Think before doing that: it publishes your signals to anyone holding the address, and the key travels in the URL.
-The server has no accounts and no sign-in screen of its own. It also has not been tested against either product's
-connector yet; only against a scripted client that speaks the protocol. Expect to adjust.
+1. Start the server for outside use: `signal-workbench serve workbench.toml --http 8765 --read-only --log access.log`.
+2. Start a tunnel that gives a public `https://` address and forwards it to `http://127.0.0.1:8765`. Any tunnel or
+   reverse proxy that does HTTPS will do. Keep `--host` at its default, so only the tunnel can reach the server.
+3. In the chat product, add a custom connector with the tunnel's address followed by `/mcp/<key>`.
+4. When you are done, stop the tunnel. If the address may have leaked, restart with `--new-key`.
 
+Know what this does: while the tunnel is up, anyone holding the address can read your signals, and the key travels
+inside the URL, where a chat product or a proxy may log it. There are no accounts and no sign-in screen. That is a
+reasonable trade for one person looking at their own data for an afternoon; it is not a way to give access to
+others. This path has been tested with a scripted client only, not yet with either product's connector, and what
+each product demands of a connector changes: expect to adjust.
 ### What to expect
 
-The server answers a client's first message at once and reads the data in the background. With a lot of history
-the first question that needs data can take a while (about 45 seconds for 2,700 signals over 41 sessions of
-whole-market minute files); after that answers are immediate until a source file changes. The graph resource is
+The server answers a client's first message at once and reads the data in the background. Minute bars already read
+are kept in `.workbench-cache`, so only the first start after new data is slow: about 50 seconds cold and 4 warm for
+2,700 signals over 41 sessions of whole-market minute files. After that answers are immediate until a source file
+changes. The graph resource is
 large (megabytes for a few thousand signals): fine for a tool to load, too big for a model to read whole.
 
 ## Status
 
-Tested with a scripted client over both transports. Protocol versions answered: 2025-06-18, 2025-03-26, 2024-11-05.
-Not yet built: sign-in (OAuth) for a shared or public deployment, change notifications over HTTP, and proposals for
-whole new strategies (today a proposal changes thresholds and the exit of a strategy that exists).
+Tested over stdin/stdout with Claude as the client, and over both transports with a scripted client. Protocol versions
+answered: 2025-06-18, 2025-03-26, 2024-11-05. Not built, on purpose: accounts and sign-in. This is software a trader
+runs for themselves. Not built yet: change notifications over HTTP, and proposals for whole new strategies (today a
+proposal changes thresholds and the exit of a strategy that exists).

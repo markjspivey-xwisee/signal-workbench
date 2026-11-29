@@ -10,3 +10,4 @@ workbench.html
 *.local.toml
 /examples/
 .workbench-agent-token
+.workbench-cache/

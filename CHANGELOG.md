@@ -1,5 +1,14 @@
 # Changes
 
+## 0.5.0
+
+- Minute bars already read are kept in `.workbench-cache` and reused while their source is unchanged. An adapter
+  opts in with a `fingerprint(date)` method; the CSV reader has one.
+- `signal-workbench connect` prints the setup for Claude Desktop and Claude Code.
+- `serve --read-only` removes the `propose` tool. For HTTP: `--new-key`, `--per-minute` and `--log`.
+- Agent server, from a test with a real client: money figures explained, compact results, filters validated,
+  by-session detail optional, clearer errors, strategy names ignore case. It answers at once while data loads.
+
 ## 0.4.0
 
 - `signal-workbench serve`: an MCP server, over stdin/stdout or HTTP, so a person's own Claude or ChatGPT session can

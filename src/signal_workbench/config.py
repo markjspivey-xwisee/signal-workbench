@@ -134,6 +134,7 @@ class Config:
     strategies: tuple
     base_dir: Path = field(default_factory=Path.cwd)
     proposals: str = "proposals"  # folder where proposals are kept, and approved.json with the ones a person approved
+    cache: str | None = ".workbench-cache"   # folder where minute bars already read are kept; None = keep nothing
     applied: tuple = ()           # what was read from approved.json, as sentences for the build log
 
     def strategy(self, name):
@@ -399,10 +400,15 @@ def parse(raw: dict, base_dir=None) -> Config:
     replay_step = _number(model, "replay_step", "[model]", default=5.0)
     if replay_step != int(replay_step) or not 1 <= replay_step <= 60:
         raise ConfigError("[model] replay_step must be a whole number of minutes from 1 to 60")
+    cache = model.get("cache", ".workbench-cache")
+    if cache is True:
+        cache = ".workbench-cache"
+    if cache is not False and not isinstance(cache, str):
+        raise ConfigError("[model] cache must be a folder name, or false to keep nothing between runs")
     return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz,
                   rollover=None if rollover is None else parse_clock(rollover, "[workbench] session_rollover"),
                   notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
                   spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),
                   signals=_source(sources, "signals", True),
                   bars=_source(sources, "bars", False), trades=_source(sources, "trades", False), strategies=strategies,
-                  base_dir=Path(base_dir) if base_dir else Path.cwd(), proposals=proposals_dir, applied=applied)
+                  base_dir=Path(base_dir) if base_dir else Path.cwd(), proposals=proposals_dir, applied=applied, cache=cache or None)

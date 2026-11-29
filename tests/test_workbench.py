@@ -13,7 +13,7 @@ import urllib.request
 
 from signal_workbench import agent, cli, config, dataset, graph, proposals, sample, whatif
 from signal_workbench.model import after_tax, grid_returns, path
-from signal_workbench.sources import DataError, parse_time
+from signal_workbench.sources import CachedBars, DataError, parse_time
 
 NY = ZoneInfo("America/New_York")
 BASE = {"sources": {"signals": "signals.csv"},
@@ -353,6 +353,55 @@ class WhatIf(unittest.TestCase):
         self.assertEqual(config.load(toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0)
 
 
+class BarCache(unittest.TestCase):
+    class Counting:
+        """A bars adapter that counts what it is asked for."""
+        def __init__(self):
+            self.asked, self.mark = [], 1
+
+        def fingerprint(self, date):
+            return [date, self.mark]
+
+        def bars(self, date, symbols):
+            self.asked.append((date, tuple(sorted(symbols))))
+            return {s: [(600, 1.0, 2.0, 0.5, 1.5, 10.0)] for s in symbols if s != "NONE"}
+
+    def test_reads_once_then_only_what_is_new(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inner = self.Counting()
+            cache = CachedBars(inner, Path(tmp) / "c")
+            first = cache.bars("2030-01-07", {"AAA", "NONE"})
+            self.assertEqual(first, {"AAA": [(600, 1.0, 2.0, 0.5, 1.5, 10.0)], "NONE": []})
+            self.assertEqual(CachedBars(inner, Path(tmp) / "c").bars("2030-01-07", {"AAA", "NONE"}), first, "a later run reads the file, the same values")
+            self.assertEqual(len(inner.asked), 1, "a symbol with no bars is remembered too")
+            cache.bars("2030-01-07", {"AAA", "BBB"})
+            self.assertEqual(inner.asked[-1], ("2030-01-07", ("BBB",)))
+            inner.mark = 2                                    # the source changed: everything for that date is read again
+            cache.bars("2030-01-07", {"AAA"})
+            self.assertEqual(inner.asked[-1], ("2030-01-07", ("AAA",)))
+            (Path(tmp) / "c" / "bars_2030-01-07.json").write_text("{not json", encoding="utf-8")
+            self.assertEqual(cache.bars("2030-01-07", {"AAA"})["AAA"], first["AAA"], "a damaged cache file is read past")
+
+    def test_a_build_from_the_cache_is_the_same_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = sample.write(Path(tmp) / "p", seed=4, sessions=3)
+            cfg = config.load(folder / "workbench.toml")
+            cold = dataset.collect(cfg)
+            files = list((folder / ".workbench-cache").rglob("bars_*.json"))
+            self.assertEqual(len(files), 3)
+            warm = dataset.collect(cfg)
+            self.assertEqual(cold["rows"], warm["rows"])
+            off = config.parse({**BASE, "model": {"cache": False}})
+            self.assertIsNone(off.cache)
+            # a bars file that changes is read again
+            bars = folder / "bars" / "2030-01-07.csv"
+            sym = next(r["sym"] for r in cold["rows"] if r["d"] == "2030-01-07" and "gx" in r)
+            lines = bars.read_text(encoding="utf-8").splitlines()
+            bars.write_text("\n".join(l for l in lines if not l.startswith(sym + ",")) + "\n", encoding="utf-8")
+            changed = dataset.collect(cfg)
+            self.assertTrue(all("gx" not in r for r in changed["rows"] if r["d"] == "2030-01-07" and r["sym"] == sym))
+
+
 class AgentServer(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -414,6 +463,61 @@ class AgentServer(unittest.TestCase):
         self.assertEqual(by_id[11]["error"]["code"], -32602)
         self.assertEqual(by_id[12]["error"]["code"], -32601)
         self.assertEqual(config.load(self.toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0, "proposing changed nothing")
+
+    def test_read_only_has_no_propose(self):
+        out = io.StringIO()
+        messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    self.call(3, "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="x"), self.call(4, "what_if", strategy="Gap fade", values={"spread": 2.5})]
+        agent.serve_stdio(self.toml, io.StringIO("".join(json.dumps(m) + "\n" for m in messages)), out, watch_seconds=0, read_only=True)
+        r = {x["id"]: x for x in map(json.loads, out.getvalue().splitlines())}
+        self.assertIn("read-only", r[1]["result"]["instructions"])
+        self.assertNotIn("propose", r[1]["result"]["instructions"].split("read-only")[0][-200:])
+        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "proposals"])
+        self.assertEqual(r[3]["error"]["code"], -32602)
+        self.assertFalse(r[4]["result"]["isError"])
+        self.assertFalse((self.folder / "proposals").exists())
+
+    def test_connect_text_and_a_new_key(self):
+        text = agent.connect_text(self.toml, read_only=True)
+        self.assertIn(str(self.toml.resolve()).replace("\\", "\\\\"), text)
+        self.assertIn('"--read-only"', text)
+        self.assertEqual(cli.main(["connect", str(self.toml)]), 0)
+        old = agent.token_for(self.toml)
+        new = agent.token_for(self.toml, new=True)
+        self.assertTrue(old != new and new == agent.token_for(self.toml))
+
+    def test_limiter(self):
+        lim = agent.Limiter(3)
+        self.assertEqual([lim.allow(now) for now in (0, 1, 2, 3, 59.9, 60.0, 60.5, 61.1)], [True, True, True, False, False, True, False, True])
+        self.assertTrue(all(agent.Limiter(0).allow(0) for _ in range(1000)))
+
+    def test_http_limit_and_log_without_the_key(self):
+        token = agent.token_for(self.toml)
+        log = self.folder / "access.log"
+        server = agent.make_http_server(self.toml, 0, token, per_minute=3, access_log=log)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def post(path, body):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        return resp.status
+                except urllib.error.HTTPError as exc:
+                    return exc.code
+            statuses = [post(f"/mcp/{token}", {"jsonrpc": "2.0", "id": 1, "method": "ping"}), post("/mcp/guess", {}),
+                        post(f"/mcp/{token}", self.call(2, "summary")), post(f"/mcp/{token}", {"jsonrpc": "2.0", "id": 3, "method": "ping"})]
+            self.assertEqual(statuses, [200, 404, 200, 429], "wrong keys count against the limit too")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+        text = log.read_text(encoding="utf-8")
+        self.assertEqual(len(text.splitlines()), 4)
+        self.assertNotIn(token, text)
+        self.assertIn("POST 200 tools/call:summary", text)
+        self.assertIn("POST 404 no key", text)
 
     def test_http_needs_the_token(self):
         token = agent.token_for(self.toml)

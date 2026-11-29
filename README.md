@@ -38,7 +38,8 @@ is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
 
 - **Connect your own AI chat session.** `signal-workbench serve` lets a Claude or ChatGPT session read the workbench,
   run what-ifs and propose changes, on that person's own subscription: no API key lives here. It can propose; only a
-  person at the command line can approve. See [docs/agents.md](docs/agents.md).
+  person at the command line can approve. `signal-workbench connect` prints the setup for a desktop app, and
+  `--read-only` removes proposing for anything reachable from outside. See [docs/agents.md](docs/agents.md).
 
 A signal whose logged price is far from what actually traded (a bad feed price) is flagged and left out of the model
 rather than counted as an enormous gain or loss.
@@ -80,7 +81,7 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
 ## Status
 
-Version 0.4. The data contract, the vocabulary and the agent tools may still change before 1.0. Not yet built: Parquet input, rules on text columns or on
+Version 0.5. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns or on
 the time of day, and re-running a strategy's own pattern detection with other settings.
 
 ## Licence

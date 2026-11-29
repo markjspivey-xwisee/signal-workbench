@@ -1,4 +1,4 @@
-# Data contract (version 0.3)
+# Data contract (version 0.5)
 
 Three tables and one configuration file. The built-in readers take CSV (plain or `.gz`); an adapter can produce the
 same tables from anything else.
@@ -69,6 +69,7 @@ default_spread_pct = 0.0
 [model]
 price_check = 2.0              # see "Price check" above; 0 = off
 replay_step = 5                # minutes between the marks of the session replay
+cache = ".workbench-cache"     # minute bars already read are kept here and reused while their source file is unchanged; false = keep nothing
 
 [sources.signals]
 path = "signals.csv"           # adapter = "csv" is the default

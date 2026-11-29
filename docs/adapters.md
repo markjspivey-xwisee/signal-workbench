@@ -47,6 +47,19 @@ class VendorBars:
 
 It is called once per session with the symbols that have signals that day, so read only what is asked for.
 
+Reading bars is usually the slow part of a build. Give the class one more method and the workbench keeps what it
+read, per session date, and reuses it until the answer changes:
+
+```python
+    def fingerprint(self, date):
+        """Anything JSON can hold that changes when the bars of this date would: typically the source file's
+        name, modification time and size."""
+        file = self.path / f"{date}.parquet"
+        return [file.name, file.stat().st_mtime_ns, file.stat().st_size] if file.exists() else None
+```
+
+Without `fingerprint` nothing is cached and every build reads afresh.
+
 ## trades
 
 ```python

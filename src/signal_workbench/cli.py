@@ -33,6 +33,13 @@ def main(argv=None):
     p.add_argument("config")
     p.add_argument("--http", type=int, metavar="PORT", help="serve over HTTP on this port instead of stdin/stdout")
     p.add_argument("--host", default="127.0.0.1", help="address to listen on with --http (default: this computer only)")
+    p.add_argument("--read-only", action="store_true", help="no proposing: the session can only look and run what-ifs")
+    p.add_argument("--new-key", action="store_true", help="with --http: throw the old key away and make a new one; old addresses stop working")
+    p.add_argument("--per-minute", type=int, default=240, help="with --http: refuse more requests than this in any minute (0 = no limit)")
+    p.add_argument("--log", metavar="FILE", help="with --http: append one line per request (time, caller, what was asked, status; never the key)")
+    p = sub.add_parser("connect", help="print what to paste into Claude Desktop or Claude Code so it starts the server itself")
+    p.add_argument("config")
+    p.add_argument("--read-only", action="store_true")
     p = sub.add_parser("proposals", help="list what agents proposed, look at one, and approve or reject it")
     p.add_argument("config")
     p.add_argument("action", nargs="?", default="list", choices=("list", "show", "approve", "reject"))
@@ -57,12 +64,16 @@ def main(argv=None):
                 print(path)
             return 0
         cfg = config_mod.load(args.config)
+        if args.command == "connect":
+            print(agent.connect_text(args.config, args.read_only))
+            return 0
         if args.command == "serve":
             if args.http is None:
-                return agent.serve_stdio(args.config)
-            token = agent.token_for(args.config)
-            server = agent.make_http_server(args.config, args.http, token, args.host)
-            say(f"listening on http://{args.host}:{args.http}/mcp/{token}\nThe last part of that address is the key: anyone who has it can read this workbench. Ctrl-C stops.")
+                return agent.serve_stdio(args.config, read_only=args.read_only)
+            token = agent.token_for(args.config, new=args.new_key)
+            server = agent.make_http_server(args.config, args.http, token, args.host, args.read_only, args.per_minute, args.log)
+            say(f"listening on http://{args.host}:{args.http}/mcp/{token}\nThe last part of that address is the key: anyone who has it can read this workbench"
+                + ("" if args.read_only else " and write proposals") + ". Ctrl-C stops.")
             if args.host not in ("127.0.0.1", "localhost", "::1"):
                 say("WARNING: listening beyond this computer. Plain HTTP is not encrypted; put HTTPS in front before using it over a network.")
             try:

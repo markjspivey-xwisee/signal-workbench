@@ -10,7 +10,7 @@ from pathlib import Path
 from . import __version__
 from .config import Config, clock
 from .model import grid_returns, path
-from .sources import make
+from .sources import cached, make
 
 MARKER = "/*__WORKBENCH_DATA__*/null"
 
@@ -19,7 +19,7 @@ def collect(config: Config, log=lambda message: None):
     for note in config.applied:
         log(note)
     signals = list(make("signals", config.signals, config).signals())
-    bars_source = make("bars", config.bars, config)
+    bars_source = cached(make("bars", config.bars, config), config.bars, config)
     trades_source = make("trades", config.trades, config)
     index = {s.name: i for i, s in enumerate(config.strategies)}
     unknown = collections.Counter(s.strategy for s in signals if s.strategy not in index)
