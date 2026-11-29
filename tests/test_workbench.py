@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from signal_workbench import cli, config, dataset, sample
+from signal_workbench import cli, config, dataset, graph, sample
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import DataError, parse_time
 
@@ -190,6 +190,86 @@ class EndToEnd(unittest.TestCase):
                                                                                    '[sources.signals]\nadapter = "signal_workbench.sources:CsvSignals"\npath = "signals.csv"')
             (folder / "workbench.toml").write_text(text, encoding="utf-8")
             self.assertTrue(dataset.collect(config.load(folder / "workbench.toml"))["rows"])
+
+
+class StrategyFiles(unittest.TestCase):
+    RULE = {"key": "spread", "column": "spread_pct", "op": "<=", "value": 1.0, "min": 0, "max": 5}
+
+    def test_toml_and_jsonld_files_give_the_same_strategy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "s").mkdir()
+            (tmp / "s" / "a.toml").write_text('name = "A"\nside = "short"\n[exit]\nstop_pct = 20\ntime = "15:55"\n[exit_grid]\nstops = [10]\n'
+                                              '[[rule]]\nkey = "spread"\ncolumn = "spread_pct"\nop = "<="\nvalue = 1.0\nmin = 0\nmax = 5\n', encoding="utf-8")
+            (tmp / "s" / "b.jsonld").write_text(json.dumps({"@context": "context.jsonld", "@type": "Strategy", "@id": "urn:x:b", "name": "B", "side": "short",
+                                                            "exit": {"stopPct": 20, "time": "15:55"}, "exitGrid": {"stops": [10]}, "rule": [self.RULE]}), encoding="utf-8")
+            cfg = config.parse({"workbench": {"strategies": ["s/*"]}, "sources": {"signals": "signals.csv"}}, tmp)
+            a, b = cfg.strategies
+            self.assertEqual((a.name, b.name), ("A", "B"))
+            for field in ("side", "exit", "stops", "targets", "times", "rules", "notional"):
+                self.assertEqual(getattr(a, field), getattr(b, field), field)
+            self.assertEqual(a.stops, (10.0, 20.0, None))
+            # inline strategies and files add up; a graph document holds several
+            (tmp / "s" / "c.json").write_text(json.dumps({"@graph": [{"@type": "Strategy", "name": "C", "exit": {"time": "10:00"}},
+                                                                     {"@type": "Exit", "time": "11:00"}]}), encoding="utf-8")
+            both = config.parse({**BASE, "workbench": {"strategies": "s/*"}}, tmp)
+            self.assertEqual([s.name for s in both.strategies], ["S", "A", "B", "C"])
+
+    def test_problems_are_worded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with self.assertRaisesRegex(config.ConfigError, "no file matches"):
+                config.parse({**BASE, "workbench": {"strategies": ["nothing/*.toml"]}}, tmp)
+            (tmp / "x.yaml").write_text("name: X", encoding="utf-8")
+            with self.assertRaisesRegex(config.ConfigError, "only .toml"):
+                config.parse({**BASE, "workbench": {"strategies": ["x.yaml"]}}, tmp)
+            (tmp / "bad.jsonld").write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(config.ConfigError, "not valid JSON"):
+                config.parse({**BASE, "workbench": {"strategies": ["bad.jsonld"]}}, tmp)
+
+
+class Graph(unittest.TestCase):
+    def test_the_sample_as_a_graph(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = sample.write(Path(tmp) / "p", seed=3, sessions=2)
+            self.assertTrue((folder / "strategies" / "breakout.jsonld").exists() and (folder / "strategies" / "context.jsonld").exists())
+            cfg = config.load(folder / "workbench.toml")
+            self.assertEqual([s.name for s in cfg.strategies], ["Gap fade", "Breakout"])
+            data = dataset.collect(cfg)
+            g = graph.triples(cfg, data, "urn:t:")
+            typed = lambda cls: {s for s, p, o in g if p == graph.TYPE and o == graph.SW + cls}
+            self.assertEqual(len(typed("Signal")), len(data["rows"]))
+            self.assertEqual(len(typed("Strategy")), 2)
+            self.assertEqual(len(typed("Condition")), 3 + 3 + 1)
+            # a signal stopped by a rule points at that rule's node
+            stopped = next(r for r in data["rows"] if r["o"] == "momentum")
+            self.assertIn(("urn:t:signal/" + stopped["id"], graph.SW + "outcome", "urn:t:strategy/Breakout/rule/momentum"), g)
+            self.assertTrue(all(isinstance(o, graph.IRI) for s, p, o in g if p == graph.SW + "outcome"))
+            # every property and class used is declared in the vocabulary
+            vocabulary = (Path(graph.__file__).parent / "ontology" / "signal-workbench.ttl").read_text(encoding="utf-8")
+            used = {p for s, p, o in g if p.startswith(graph.SW)} | {str(o) for s, p, o in g if p == graph.TYPE}
+            for term in used:
+                self.assertRegex(vocabulary, r"(?m)^sw:" + term[len(graph.SW):] + r" a owl:", term)
+            # both writers, and the same node count in each
+            self.assertEqual(cli.main(["graph", str(folder / "workbench.toml"), "-o", str(folder / "g.ttl"), "--base", "urn:t:"]), 0)
+            self.assertEqual(cli.main(["graph", str(folder / "workbench.toml"), "-o", str(folder / "g.jsonld")]), 0)
+            turtle = (folder / "g.ttl").read_text(encoding="utf-8")
+            self.assertIn("<urn:t:strategy/Breakout/rule/momentum>", turtle)
+            self.assertIn('sw:firedAt "2030-01-', turtle)
+            doc = json.loads((folder / "g.jsonld").read_text(encoding="utf-8"))
+            self.assertEqual(len(doc["@graph"]), len({s for s, p, o in g}))
+            self.assertEqual(cli.main(["graph", str(folder / "workbench.toml"), "-o", str(folder / "g.xml")]), 2)
+            self.assertEqual(cli.main(["ontology", str(folder / "vocab")]), 0)
+            self.assertTrue((folder / "vocab" / "signal-workbench.ttl").exists())
+
+    def test_turtle_terms(self):
+        g = [("urn:a", graph.TYPE, graph.IRI(graph.SW + "Signal")), ("urn:a", graph.SW + "detail", 'say "hi"\nnow'), ("urn:a", graph.SW + "price", 2.0),
+             ("urn:a", graph.SW + "order", 3), ("urn:a", graph.SW + "locked", True), ("urn:a", graph.SW + "measure", graph.IRI("_:m1")),
+             ("_:m1", graph.SW + "value", 1e-7), ("urn:a", graph.SW + "date", graph.Lit("2030-01-07", graph.XSD + "date"))]
+        text = graph.to_turtle(g)
+        for part in ('<urn:a>\n    a sw:Signal', 'sw:detail "say \\"hi\\"\\nnow"', "sw:price 2.0", "sw:order 3", "sw:locked true", "sw:measure _:m1",
+                     "_:m1\n    sw:value 1e-07", 'sw:date "2030-01-07"^^xsd:date'):
+            self.assertIn(part, text)
 
 
 if __name__ == "__main__":

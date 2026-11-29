@@ -5,6 +5,8 @@ Nothing here knows about any broker, data vendor or trading framework.
 from __future__ import annotations
 
 import datetime as dt
+import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -262,6 +264,45 @@ def _strategy(raw, i, defaults):
                     default_spread_pct=_number(costs, "default_spread_pct", where, default=defaults["spread"]))
 
 
+def _plain(node):
+    """A JSON-LD strategy document as the plain table the TOML form gives: "@" keywords dropped, camelCase names
+    (stopPct, exitGrid) turned into the TOML names (stop_pct, exit_grid)."""
+    if isinstance(node, dict):
+        return {re.sub(r"(?<=[a-z0-9])([A-Z])", lambda m: "_" + m.group(1).lower(), k): _plain(v) for k, v in node.items() if not k.startswith("@")}
+    if isinstance(node, list):
+        return [_plain(v) for v in node]
+    return node
+
+
+def strategy_tables(path):
+    """The strategies one file declares. TOML: the file is one strategy, or holds [[strategy]] tables. JSON-LD
+    (.jsonld / .json): one strategy object, a list of them, or an "@graph" whose members of type Strategy are read."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"cannot read strategy file {path}: {exc.strerror}") from None
+    if path.suffix.lower() == ".toml":
+        try:
+            raw = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path} is not valid TOML: {exc}") from None
+        return list(raw["strategy"]) if isinstance(raw.get("strategy"), list) else [raw]
+    if path.suffix.lower() in (".jsonld", ".json"):
+        try:
+            doc = json.loads(text)
+        except ValueError as exc:
+            raise ConfigError(f"{path} is not valid JSON: {exc}") from None
+        if isinstance(doc, dict) and isinstance(doc.get("@graph"), list):
+            doc = [n for n in doc["@graph"] if isinstance(n, dict) and "Strategy" in str(n.get("@type", ""))]
+        nodes = doc if isinstance(doc, list) else [doc]
+        if not all(isinstance(n, dict) for n in nodes):
+            raise ConfigError(f"{path}: expected a strategy object, a list of them, or an \"@graph\"")
+        # a document of "@" keywords only (a JSON-LD context kept beside the strategies) declares no strategy
+        return [_plain(n) for n in nodes if any(not k.startswith("@") for k in n)]
+    raise ConfigError(f"strategy file {path}: only .toml, .jsonld and .json are read")
+
+
 def load(path) -> Config:
     path = Path(path)
     try:
@@ -287,9 +328,20 @@ def parse(raw: dict, base_dir=None) -> Config:
     defaults = dict(notional=notional, fee=_number(costs, "default_fee_pct", "[costs]", default=0.0),
                     spread=_number(costs, "default_spread_pct", "[costs]", default=0.0))
     sources = raw.get("sources") or {}
-    strategies = tuple(_strategy(s, i, defaults) for i, s in enumerate(raw.get("strategy") or ()))
+    tables = list(raw.get("strategy") or ())
+    patterns = wb.get("strategies") or ()
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    root = Path(base_dir) if base_dir else Path.cwd()
+    for pattern in patterns:                                             # each strategy can live in a file of its own
+        files = sorted(p for p in root.glob(str(pattern)) if p.is_file())
+        if not files:
+            raise ConfigError(f"[workbench] strategies: no file matches {pattern!r} (looked in {root})")
+        for file in files:
+            tables.extend(strategy_tables(file))
+    strategies = tuple(_strategy(s, i, defaults) for i, s in enumerate(tables))
     if not strategies:
-        raise ConfigError("at least one [[strategy]] is required")
+        raise ConfigError("at least one [[strategy]] is required, in the configuration or in a file named by [workbench] strategies")
     if len({s.name for s in strategies}) != len(strategies):
         raise ConfigError("strategy names must be unique")
     rollover = wb.get("session_rollover")

@@ -1,4 +1,4 @@
-# Data contract (version 0.2)
+# Data contract (version 0.3)
 
 Three tables and one configuration file. The built-in readers take CSV (plain or `.gz`); an adapter can produce the
 same tables from anything else.
@@ -58,6 +58,7 @@ timezone = "America/New_York"
 notional = 1000            # modelled position per signal
 tax_rate = 0.30            # 0 turns the tax part of the test off
 # session_rollover = "21:00"
+# strategies = ["strategies/*.toml", "strategies/*.jsonld"]   # strategies kept in files of their own: see graph.md
 
 [costs]
 fee_column = "fee_pct"         # measure holding a per-signal cost, in percent of the position
@@ -143,11 +144,22 @@ A price range is the same thing with two conditions on `price` in one group.
 
 ## What-if, exactly
 
-1. A signal that fails any rule at the slider values gets that rule's key, whatever it was logged as.
+Limits change over time, so a signal's logged decision may not be what today's configured value would decide. The
+page therefore **holds** a rule while all of its sliders sit at their configured values: a held rule repeats the log
+instead of re-testing. With every slider at its configured value, what-if equals as logged. Move a slider and that
+rule tests every signal at the slider's value.
+
+1. A held rule stops exactly the signals logged with its key. A moved rule stops every signal that fails it, whatever
+   the signal was logged as.
 2. Otherwise a signal logged as `taken` stays taken.
-3. Otherwise a signal whose logged outcome is a rule key, and that is not `locked`, becomes `if_cleared` (`taken`
-   unless you said otherwise).
+3. Otherwise a signal whose logged outcome is a rule key, and that is not `locked`, has passed the rule that stopped
+   it. It never reached the held rules, so those are tested at today's values. If it passes them too it becomes
+   `if_cleared` (`taken` unless you said otherwise).
 4. Every other signal keeps its logged outcome: a slider cannot conjure shares to borrow or fill an order.
+
+A signal logged as stopped by a rule, but carrying none of that rule's numbers, stays stopped by it at any slider
+value. The page counts the signals that today's values would decide differently, and a checkbox switches the holding
+off to test all history at today's values.
 
 ## How a signal is scored
 

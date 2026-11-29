@@ -1,0 +1,117 @@
+# The signal-workbench vocabulary.
+#
+# NAMESPACE: https://signal-workbench.invalid/ns# is a placeholder (".invalid" never resolves). Choose a namespace
+# you control before publishing data that uses it, and replace it here and in graph.py.
+
+@prefix sw: <https://signal-workbench.invalid/ns#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+<https://signal-workbench.invalid/ns> a owl:Ontology ;
+    rdfs:label "Signal workbench vocabulary" ;
+    rdfs:comment "Signals a trading system produced, the rules that decide them, and what became of each." ;
+    owl:versionInfo "0.3" .
+
+# ---------------------------------------------------------------- classes
+
+sw:Workbench a owl:Class ; rdfs:label "Workbench" ;
+    rdfs:comment "One build: a set of strategies and the signals scored against them." ; rdfs:subClassOf prov:Entity .
+sw:Strategy a owl:Class ; rdfs:label "Strategy" ;
+    rdfs:comment "A named way of trading: a side, an exit, and the rules a signal must pass to be taken." .
+sw:Exit a owl:Class ; rdfs:label "Exit" ;
+    rdfs:comment "How a position is closed: an optional stop, an optional target, and the latest time it is held." .
+sw:Outcome a owl:Class ; rdfs:label "Outcome" ;
+    rdfs:comment "What became of a signal: taken, stopped by a rule, or stopped for another reason." .
+sw:Rule a owl:Class ; rdfs:label "Rule" ; rdfs:subClassOf sw:Outcome ;
+    rdfs:comment "Something a signal must pass. A rule is also the outcome of the signals it stopped. It passes when every condition of any one group passes." .
+sw:Condition a owl:Class ; rdfs:label "Condition" ;
+    rdfs:comment "One threshold of a rule: a column compared with a value." .
+sw:Session a owl:Class ; rdfs:label "Session" ; rdfs:comment "One trading day." .
+sw:Signal a owl:Class ; rdfs:label "Signal" ; rdfs:subClassOf prov:Entity ;
+    rdfs:comment "One moment a strategy decided something about a symbol." .
+sw:Measure a owl:Class ; rdfs:label "Measure" ;
+    rdfs:comment "A number known when a signal fired, named by the column a condition can test." .
+
+# ---------------------------------------------------------------- workbench and strategy
+
+sw:hasStrategy a owl:ObjectProperty ; rdfs:domain sw:Workbench ; rdfs:range sw:Strategy ; rdfs:label "has strategy" .
+sw:timezone a owl:DatatypeProperty ; rdfs:domain sw:Workbench ; rdfs:range xsd:string ; rdfs:label "time zone" ;
+    rdfs:comment "IANA name. Session dates and clock times are in this zone." .
+sw:taxRate a owl:DatatypeProperty ; rdfs:domain sw:Workbench ; rdfs:range xsd:double ; rdfs:label "tax rate" ;
+    rdfs:comment "Share of a gain set aside in the after-tax test, 0 to 1." .
+sw:notional a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "notional" ;
+    rdfs:comment "Modelled position per signal, in account currency. On a strategy it overrides the workbench's." .
+sw:side a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "side" ; rdfs:comment "\"short\" or \"long\". On a signal it overrides the strategy's." .
+sw:exit a owl:ObjectProperty ; rdfs:domain sw:Strategy ; rdfs:range sw:Exit ; rdfs:label "exit" .
+sw:rule a owl:ObjectProperty ; rdfs:domain sw:Strategy ; rdfs:range sw:Rule ; rdfs:label "rule" .
+
+# ---------------------------------------------------------------- exit
+
+sw:stopPct a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:double ; rdfs:label "stop, percent" ;
+    rdfs:comment "Distance from the entry price against the position. Absent means no stop." .
+sw:targetPct a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:double ; rdfs:label "target, percent" ;
+    rdfs:comment "Distance from the entry price in the position's favour. Absent means no target." .
+sw:time a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:time ; rdfs:label "time exit" ;
+    rdfs:comment "The latest an open position is held, in the workbench's time zone." .
+
+# ---------------------------------------------------------------- strategy files: the other exits to price, and default costs
+
+sw:exitGrid a owl:ObjectProperty ; rdfs:domain sw:Strategy ; rdfs:label "exit grid" ;
+    rdfs:comment "The other stops, targets and times every signal is priced under." .
+sw:gridStop a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "grid stop, percent" .
+sw:gridTarget a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "grid target, percent" .
+sw:gridTime a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "grid time exit" .
+sw:costs a owl:ObjectProperty ; rdfs:domain sw:Strategy ; rdfs:label "costs" .
+sw:defaultFeePct a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "default fee, percent" ;
+    rdfs:comment "Used where a signal carries no fee figure." .
+sw:defaultSpreadPct a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "default spread, percent" .
+
+# ---------------------------------------------------------------- rule and condition
+
+sw:key a owl:DatatypeProperty ; rdfs:domain sw:Rule ; rdfs:range xsd:string ; rdfs:label "key" ;
+    rdfs:comment "The outcome label a signal carries in the source data when this rule stopped it." .
+sw:order a owl:DatatypeProperty ; rdfs:domain sw:Rule ; rdfs:range xsd:integer ; rdfs:label "order" ;
+    rdfs:comment "Rules are tested in this order; the first one failed names the outcome." .
+sw:condition a owl:ObjectProperty ; rdfs:domain sw:Rule ; rdfs:range sw:Condition ; rdfs:label "condition" .
+sw:column a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "column" ;
+    rdfs:comment "The name of a measure, or \"price\". On a condition: what it tests. On a measure: what it holds." .
+sw:op a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:string ; rdfs:label "comparison" ;
+    rdfs:comment "One of <= >= < >. A signal passes when: column op value." .
+sw:value a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "value" ;
+    rdfs:comment "On a condition: the threshold in force. On a measure: the number." .
+sw:min a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:double ; rdfs:label "lowest what-if value" .
+sw:max a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:double ; rdfs:label "highest what-if value" .
+sw:step a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:double ; rdfs:label "what-if step" .
+sw:unit a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:string ; rdfs:label "unit" .
+sw:group a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:integer ; rdfs:label "group" ;
+    rdfs:comment "Conditions of one group must all pass; a rule passes when any group passes." .
+sw:missing a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:string ; rdfs:label "when missing" ;
+    rdfs:comment "\"pass\" or \"fail\": what a signal with no value in the column does." .
+
+# ---------------------------------------------------------------- session and signal
+
+sw:date a owl:DatatypeProperty ; rdfs:domain sw:Session ; rdfs:range xsd:date ; rdfs:label "date" .
+sw:strategy a owl:ObjectProperty ; rdfs:domain sw:Signal ; rdfs:range sw:Strategy ; rdfs:label "strategy" .
+sw:session a owl:ObjectProperty ; rdfs:domain sw:Signal ; rdfs:range sw:Session ; rdfs:label "session" .
+sw:symbol a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "symbol" .
+sw:firedAt a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:dateTime ; rdfs:label "fired at" ;
+    rdfs:comment "To the minute." .
+sw:price a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:double ; rdfs:label "signal price" .
+sw:outcome a owl:ObjectProperty ; rdfs:domain sw:Signal ; rdfs:range sw:Outcome ; rdfs:label "outcome" ;
+    rdfs:comment "As logged. When the object is a Rule, that rule stopped the signal." .
+sw:detail a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "detail" .
+sw:weight a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:double ; rdfs:label "weight" ;
+    rdfs:comment "Share of the strategy's notional this signal stands for. Absent means 1." .
+sw:locked a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:boolean ; rdfs:label "locked" ;
+    rdfs:comment "Stopped for something no rule measures: no threshold change lets it through." .
+sw:ifCleared a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "outcome if cleared" ;
+    rdfs:comment "The outcome a what-if gives the signal once it passes every rule. Absent means taken." .
+sw:notModelledBecause a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "not modelled because" .
+sw:measure a owl:ObjectProperty ; rdfs:domain sw:Signal ; rdfs:range sw:Measure ; rdfs:label "measure" .
+sw:modelledReturnBps a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:integer ; rdfs:label "modelled return, basis points" ;
+    rdfs:comment "Under the strategy's configured exit, before spread and fees. 1 = 0.01%." .
+sw:realResult a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:double ; rdfs:label "real result" ;
+    rdfs:comment "What the taken signal really made or lost, in account currency." .

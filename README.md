@@ -30,6 +30,12 @@ is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
 - **A link to the view.** The strategy, sessions, sliders and exit are kept in the page address, so a copied link
   reopens the same view.
 
+- **Strategies as data files.** A strategy can live in a file of its own, as TOML or as JSON-LD. Drop a file in the
+  folder and it is loaded: no code, no edit to the configuration.
+- **A knowledge graph.** `signal-workbench graph` writes the configuration and every signal as RDF (Turtle or
+  JSON-LD) against a small published vocabulary, so the same data can be queried with SPARQL or joined with other
+  graphs. See [docs/graph.md](docs/graph.md).
+
 A signal whose logged price is far from what actually traded (a bad feed price) is flagged and left out of the model
 rather than counted as an enormous gain or loss.
 
@@ -55,6 +61,7 @@ Without installing: `PYTHONPATH=src python -m signal_workbench sample my-example
 3. Optionally provide `trades.csv` with the real result of each taken signal.
 4. Describe your strategies, rules and exits in `workbench.toml`.
 5. `signal-workbench validate workbench.toml`, then `signal-workbench build workbench.toml`.
+6. Optionally `signal-workbench graph workbench.toml` for the same data as RDF.
 
 The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
@@ -69,7 +76,7 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
 ## Status
 
-Version 0.2. The data contract may still change before 1.0. Not yet built: Parquet input, rules on text columns or on
+Version 0.3. The data contract and the vocabulary may still change before 1.0. Not yet built: Parquet input, rules on text columns or on
 the time of day, and re-running a strategy's own pattern detection with other settings.
 
 ## Licence

@@ -1,11 +1,11 @@
-"""Command line: `signal-workbench sample DIR`, `signal-workbench validate CONFIG`, `signal-workbench build CONFIG`."""
+"""Command line: `signal-workbench sample DIR`, then `validate`, `build` or `graph` with a CONFIG; `ontology DIR` writes the vocabulary."""
 from __future__ import annotations
 
 import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, config as config_mod, dataset, sample
+from . import __version__, config as config_mod, dataset, graph, sample
 from .config import ConfigError
 from .sources import DataError
 
@@ -23,6 +23,12 @@ def main(argv=None):
     p = sub.add_parser("build", help="write the page")
     p.add_argument("config")
     p.add_argument("-o", "--output", help="the page to write (default: workbench.html beside the configuration)")
+    p = sub.add_parser("graph", help="write the configuration and every signal as RDF: Turtle (.ttl) or JSON-LD (.jsonld)")
+    p.add_argument("config")
+    p.add_argument("-o", "--output", help="the file to write (default: workbench.ttl beside the configuration)")
+    p.add_argument("--base", default=graph.DEFAULT_BASE, help=f"what every IRI minted for your data starts with (default: {graph.DEFAULT_BASE})")
+    p = sub.add_parser("ontology", help="write the vocabulary (Turtle) and the JSON-LD context for strategy files into a folder")
+    p.add_argument("folder")
     args = parser.parse_args(argv)
     say = lambda message: print(message, file=sys.stderr)
     try:
@@ -34,7 +40,17 @@ def main(argv=None):
             sample.write(folder, seed=args.seed, sessions=args.sessions)
             print(f"wrote a synthetic example to {folder}\nnext: signal-workbench build {folder / 'workbench.toml'}")
             return 0
+        if args.command == "ontology":
+            for path in sample.write_ontology(args.folder):
+                print(path)
+            return 0
         cfg = config_mod.load(args.config)
+        if args.command == "graph":
+            out = Path(args.output) if args.output else Path(args.config).resolve().parent / "workbench.ttl"
+            n = graph.write(cfg, dataset.collect(cfg, say), out, args.base)
+            say(f"{n} triples")
+            print(out)
+            return 0
         if args.command == "validate":
             data = dataset.collect(cfg, say)
             for st in data["strategies"]:

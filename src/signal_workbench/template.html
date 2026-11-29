@@ -68,6 +68,8 @@ table.heat td.none{cursor:default;color:var(--muted)}
 <div class="tiles" id="tiles"></div>
 <div class="two">
   <div class="card"><h2>What-if</h2><div id="rules"></div>
+    <div id="anchorbox" hidden><label class="note" style="display:flex;gap:6px;align-items:flex-start;margin:0"><input type="checkbox" id="anchor"><span>While a rule's sliders are at their configured values, keep each signal's logged decision for that rule</span></label>
+      <div class="note" id="drift" style="margin-top:4px"></div></div>
     <h2 style="margin-top:14px">Modelled exit</h2><div class="exits" id="exits"></div>
     <div style="margin-top:12px"><button id="reset">Reset to configured values</button></div></div>
   <div class="card"><h2>Funnel</h2><div class="scroll"><table id="funnel"></table></div>
@@ -116,7 +118,7 @@ const amount = (v, unit) => unit === "$" ? "$" + num(v) : num(v) + (unit || "");
 const clock = m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
 const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5;
 for (const st of S) st.conds = st.rules.flatMap(r => r.conds);
-const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", gx: null, gy: null, rday: null, rslot: null};
+const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
 let timer = null;
 
 function label(st, key) {
@@ -136,11 +138,28 @@ function rulePasses(rule, r, vals) {
   for (const ok of groups.values()) if (ok) return true;
   return false;
 }
-function whatIf(st, r, vals) {
-  for (const rule of st.rules) if (!rulePasses(rule, r, vals)) return rule.key;
+// A signal logged as stopped by this rule that carries none of the rule's numbers stays stopped: the log says so and
+// gives no figure to test against.
+function test(rule, r, vals) {
+  if (r.o === rule.key && rule.conds.every(c => measure(r, c.col) == null)) return false;
+  return rulePasses(rule, r, vals);
+}
+// What a signal becomes under the slider values.
+// With `anchor`, a rule whose sliders all sit at their configured values repeats the log instead of re-testing: limits
+// change over time, and a signal decided under an older limit keeps that decision until the rule's slider is moved.
+// So with every slider at its configured value, what-if equals as logged.
+function whatIf(st, r, vals, anchor = state.anchor) {
+  const held = rule => anchor && rule.conds.every(c => vals[c.id] === c.value);
+  for (const rule of st.rules) {
+    if (held(rule)) { if (r.o === rule.key) return rule.key; }
+    else if (!test(rule, r, vals)) return rule.key;
+  }
   if (r.o === "taken") return "taken";
-  if (!r.lk && st.rules.some(x => x.key === r.o)) return r.ic || "taken";
-  return r.o;
+  if (r.lk || !st.rules.some(x => x.key === r.o)) return r.o;
+  // Stopped by a rule it now passes. It never reached the rules still held at their configured values, so the log
+  // says nothing about them: test those at today's values before letting it through.
+  for (const rule of st.rules) if (rule.key !== r.o && held(rule) && !test(rule, r, vals)) return rule.key;
+  return r.ic || "taken";
 }
 function size(st, r) { return st.notional * (r.w ?? 1); }
 function usd(st, r, exit) {
@@ -213,6 +232,14 @@ function draw() {
     + tile("After-tax, as logged", money(tl.after), `gross ${money(tl.gross)}, fees ${money(tl.fees)}`, cls(tl.after))
     + tile("After-tax, what-if", money(tw.after), `gross ${money(tw.gross)}, fees ${money(tw.fees)}`, cls(tw.after))
     + (M.has_trades ? tile("Real result", real.length ? money(realSum) : "–", real.length + " of " + logged.length + " taken signals matched", real.length ? cls(realSum) : "") : "");
+  // signals of this range that today's configured values would decide differently from the log
+  const base = Object.fromEntries(st.conds.map(c => [c.id, c.value]));
+  let stop = 0, admit = 0;
+  for (const r of rows) { const w = whatIf(st, r, base, false); if (w !== r.o) { if (r.o === "taken") stop++; else if (w === "taken") admit++; } }
+  $("anchorbox").hidden = !(stop || admit) && state.anchor;
+  $("anchor").checked = state.anchor;
+  $("drift").textContent = stop || admit ? `In these sessions, today's configured values would stop ${stop} signal${stop === 1 ? "" : "s"} that ${stop === 1 ? "was" : "were"} taken and take ${admit} that ${admit === 1 ? "was" : "were"} stopped by a rule: the limits were different then, or the log gives no figure. `
+    + (state.anchor ? "They keep their logged decision until you move that rule's slider." : "They are being tested at today's values.") : "";
   const keys = [...st.rules.map(r => r.key)];
   for (const o of [...new Set(rows.flatMap(r => [r.o, r._w]))].sort()) if (o !== "taken" && !keys.includes(o)) keys.push(o);
   keys.push("taken");
@@ -395,6 +422,7 @@ function saveHash() {
   const view = {s: st.name, from: state.from, to: state.to};
   if (Object.keys(vals).length) view.vals = vals;
   if (state.exit !== st.live) view.exit = state.exit;
+  if (!state.anchor) view.anchor = false;
   try { history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(view))); } catch (e) { /* some viewers forbid it; the page works without */ }
 }
 function loadHash() {
@@ -407,6 +435,7 @@ function loadHash() {
     if (DAYS.includes(view.from)) state.from = view.from;
     if (DAYS.includes(view.to)) state.to = view.to;
     if (state.from > state.to) state.from = state.to;
+    if (view.anchor === false) state.anchor = false;
     for (const c of st.conds) { const v = view.vals && view.vals[c.id]; if (typeof v === "number" && v >= c.min && v <= c.max) state.vals[c.id] = v; }
     if (Number.isInteger(view.exit) && view.exit >= 0 && view.exit < st.stops.length * st.targets.length * st.times.length) state.exit = view.exit;
   } catch (e) { /* no view in the address, or not one of ours */ }
@@ -442,6 +471,7 @@ document.addEventListener("change", ev => {
   if (t.id === "from") { state.from = t.value; if (state.to < state.from) state.to = state.from; drawControls(); draw(); }
   else if (t.id === "to") { state.to = t.value; if (state.from > state.to) state.from = state.to; drawControls(); draw(); }
   else if (t.id === "fo") { state.fo = t.value; draw(); }
+  else if (t.id === "anchor") { state.anchor = t.checked; draw(); }
   else if (t.id === "gx" || t.id === "gy") { state[t.id] = t.value; draw(); }
   else if (t.id === "rday") { state.rday = t.value; state.rslot = null; stopPlay(); drawReplay(st); }
   else if (["xs", "xt", "xe"].includes(t.id)) { state.exit = exitIndex(st, +$("xs").value, +$("xt").value, +$("xe").value); draw(); }
