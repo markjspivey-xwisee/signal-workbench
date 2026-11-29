@@ -8,7 +8,11 @@ from .config import Config, ConfigError, Strategy, clock, parse_clock
 
 
 def measure(row, column):
-    return row.get("px") if column == "price" else (row.get("v") or {}).get(column)
+    if column == "price":
+        return row.get("px")
+    if column == "time":                    # the signal's time of day: minutes after midnight of its session
+        return row.get("m")
+    return (row.get("v") or {}).get(column)
 
 
 def outcome(st: Strategy, row, values=None, hold=True):
@@ -88,6 +92,8 @@ def check_values(st: Strategy, values):
         c = known.get(key)
         if c is None:
             raise ConfigError(f"strategy {st.name!r} has no threshold {key!r}; it has: {', '.join(known) or 'none'}")
+        if c.column == "time" and isinstance(value, str):
+            value = parse_clock(value, f"threshold {key!r}")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
             raise ConfigError(f"threshold {key!r}: expected a number, got {value!r}")
         if not c.min <= value <= c.max:

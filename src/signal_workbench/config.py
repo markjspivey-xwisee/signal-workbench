@@ -38,7 +38,8 @@ def clock(minute):
 
 @dataclass(frozen=True)
 class Condition:
-    """One threshold: `column` (a numeric column of the signal table, or "price") compared with `value`.
+    """One threshold: `column` (a numeric column of the signal table, "price", or "time" for the signal's time of day
+    in minutes after midnight of its session) compared with `value`.
     `id` is the name of its slider: the rule's key, or "<rule key>.<condition key>" in a rule with several."""
     id: str
     label: str
@@ -197,15 +198,21 @@ def _grid(values, live, where, reverse=False):
 
 def _condition(c, where, ident, label):
     if not c.get("column"):
-        raise ConfigError(f"{where}: 'column' is required (a numeric column of the signal table, or \"price\")")
+        raise ConfigError(f"{where}: 'column' is required (a numeric column of the signal table, \"price\", or \"time\")")
     op = c.get("op", "<=")
     if op not in OPS:
         raise ConfigError(f"{where}: 'op' must be one of {', '.join(OPS)}")
+    timed = c["column"] == "time"
+    if timed:                                 # the signal's own time of day: thresholds are clock times, kept as minutes
+        c = {**c, **{k: parse_clock(c[k], f"{where} '{k}'") for k in ("value", "min", "max") if isinstance(c.get(k), str)}}
     value = _number(c, "value", where)
-    lo, hi = _number(c, "min", where, default=min(0.0, value)), _number(c, "max", where, default=max(value * 2, value + 1))
+    if timed:
+        lo, hi = _number(c, "min", where, default=max(0.0, value - 120)), _number(c, "max", where, default=min(1439.0, value + 120))
+    else:
+        lo, hi = _number(c, "min", where, default=min(0.0, value)), _number(c, "max", where, default=max(value * 2, value + 1))
     if not lo <= value <= hi:
         raise ConfigError(f"{where}: 'value' {value} must lie between min {lo} and max {hi}")
-    step = _number(c, "step", where, default=(hi - lo) / 100 or 1)
+    step = _number(c, "step", where, default=5.0 if timed else (hi - lo) / 100 or 1)
     if step <= 0:
         raise ConfigError(f"{where}: 'step' must be above 0")
     missing = c.get("missing", "pass")
@@ -215,7 +222,7 @@ def _condition(c, where, ident, label):
     if isinstance(group, bool) or not isinstance(group, int) or group < 1:
         raise ConfigError(f"{where}: 'group' must be a whole number from 1 up")
     return Condition(id=ident, label=label, column=str(c["column"]), op=op, value=value, min=lo, max=hi, step=step,
-                     missing=missing, unit=str(c.get("unit", "")), group=group)
+                     missing=missing, unit=str(c.get("unit", "clock" if timed else "")), group=group)
 
 
 def _strategy(raw, i, defaults):
@@ -315,6 +322,11 @@ def apply_approved(strategies, ledger: Path):
         entries = json.loads(ledger.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return strategies, (f"approved changes NOT applied: cannot read {ledger}: {exc}",)
+    return apply_entries(strategies, entries)
+
+
+def apply_entries(strategies, entries):
+    """The entries of an approved.json, in order, laid over the strategies. Returns (strategies, notes)."""
     strategies, notes = list(strategies), []
     for e in entries if isinstance(entries, list) else ():
         i = next((n for n, s in enumerate(strategies) if s.name == e.get("strategy")), None)
@@ -345,7 +357,8 @@ def apply_approved(strategies, ledger: Path):
     return tuple(strategies), tuple(notes)
 
 
-def load(path) -> Config:
+def load(path, approved=True) -> Config:
+    """`approved=False` reads the configuration as written, without the changes in approved.json."""
     path = Path(path)
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -353,10 +366,10 @@ def load(path) -> Config:
         raise ConfigError(f"cannot read {path}: {exc.strerror}") from None
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path} is not valid TOML: {exc}") from None
-    return parse(raw, path.resolve().parent)
+    return parse(raw, path.resolve().parent, approved)
 
 
-def parse(raw: dict, base_dir=None) -> Config:
+def parse(raw: dict, base_dir=None, approved=True) -> Config:
     wb = raw.get("workbench") or {}
     try:
         tz = ZoneInfo(str(wb.get("timezone", "UTC")))
@@ -390,7 +403,7 @@ def parse(raw: dict, base_dir=None) -> Config:
     proposals_dir = str(agents.get("proposals", "proposals"))
     applied = ()
     ledger = (root / proposals_dir if not Path(proposals_dir).is_absolute() else Path(proposals_dir)) / "approved.json"
-    if agents.get("apply_approved", True) and base_dir and ledger.exists():
+    if approved and agents.get("apply_approved", True) and base_dir and ledger.exists():
         strategies, applied = apply_approved(strategies, ledger)
     rollover = wb.get("session_rollover")
     model = raw.get("model") or {}

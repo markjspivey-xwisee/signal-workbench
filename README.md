@@ -81,8 +81,8 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
 ## Status
 
-Version 0.5. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns or on
-the time of day, and re-running a strategy's own pattern detection with other settings.
+Version 0.6. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns,
+and re-running a strategy's own pattern detection with other settings.
 
 ## Licence
 

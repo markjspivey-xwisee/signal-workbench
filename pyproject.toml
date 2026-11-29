@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-workbench"
-version = "0.5.0"
+version = "0.6.0"
 description = "See every signal a trading system produced, the rule that stopped it, and what each rule cost."
 readme = "README.md"
 requires-python = ">=3.11"

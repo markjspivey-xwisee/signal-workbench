@@ -42,7 +42,8 @@ def main(argv=None):
     p.add_argument("--read-only", action="store_true")
     p = sub.add_parser("proposals", help="list what agents proposed, look at one, and approve or reject it")
     p.add_argument("config")
-    p.add_argument("action", nargs="?", default="list", choices=("list", "show", "approve", "reject"))
+    p.add_argument("action", nargs="?", default="list", choices=("list", "show", "approve", "reject", "forward"),
+                   help="forward: how each approved change has done on the sessions since it was chosen")
     p.add_argument("id", nargs="?")
     p.add_argument("--note", default="", help="a note kept with the decision")
     p.add_argument("--by", default=None, help="who decides (default: your login name)")
@@ -91,6 +92,21 @@ def main(argv=None):
                     print(f"{s['id']}  {s['status']:9}  {s['strategy']}: {s['changes'] or ''} {s['exit'] or ''}  after-tax {s['after_tax_as_logged']} -> {s['after_tax_proposed']}  by {s['by']}")
                 if not found:
                     print("no proposals")
+                return 0
+            if args.action == "forward":
+                found = proposals.forward(config_mod.load(args.config, approved=False), dataset.collect(cfg))["approved"]
+                usd = lambda v: "n/a" if v is None else f"{v:+,.2f}"
+                for e in found:
+                    what = ", ".join([f"{k} = {v:g}" for k, v in e["changes"].items()] + (["exit " + json.dumps(e["exit"])] if e["exit"] else []))
+                    print(f"{e['id']}  {e['strategy']}: {what}")
+                    if "cannot_score" in e:
+                        print(f"    cannot be scored now: {e['cannot_score']}")
+                        continue
+                    for name, title in (("seen", f"chosen from, to {e['seen_to']}"), ("since", "sessions since")):
+                        p = e[name]
+                        print(f"    {title:26} {p['sessions']:3} session(s)  after-tax difference {usd(p['difference'])}  per session {usd(p['difference_per_session'])}"
+                              f"  better {p['sessions_better']}, worse {p['sessions_worse']}")
+                print("Difference = the change against the log, after tax. It falls to zero once your own system adopts the change." if found else "no approved changes")
                 return 0
             if not args.id:
                 say(f"error: 'proposals {args.action}' needs a proposal id (see 'proposals list')")

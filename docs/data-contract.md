@@ -1,4 +1,4 @@
-# Data contract (version 0.5)
+# Data contract (version 0.6)
 
 Three tables and one configuration file. The built-in readers take CSV (plain or `.gz`); an adapter can produce the
 same tables from anything else.
@@ -93,7 +93,7 @@ side = "short"
   [[strategy.rule]]
   key = "spread"               # the outcome label your signals carry when this rule stopped them
   label = "Maximum spread"
-  column = "spread_pct"        # a measure, or "price"
+  column = "spread_pct"        # a measure, "price", or "time" (see below)
   op = "<="                    # a signal passes when  column op value ; one of <= >= < >
   value = 1.0                  # the threshold you trade with
   min = 0.1                    # slider range
@@ -142,6 +142,25 @@ This one reads "(relative volume and gap) or a small float":
 ```
 
 A price range is the same thing with two conditions on `price` in one group.
+
+### A rule on the time of day
+
+The column `time` is the signal's own time of day, in the configured time zone. Write the threshold as a clock time:
+
+```toml
+  [[strategy.rule]]
+  key = "late"
+  label = "No entries after"
+  column = "time"
+  op = "<="
+  value = "10:30"
+  min = "09:30"                # default: two hours either side of the value
+  max = "12:00"
+  # step = 5                   # minutes
+```
+
+The slider shows clock times. Inside, and in proposals and agent tools, the value is minutes after midnight of the
+session (630 for 10:30); an agent may send `"10:30"`. A time window is two conditions on `time` in one group.
 
 ## What-if, exactly
 

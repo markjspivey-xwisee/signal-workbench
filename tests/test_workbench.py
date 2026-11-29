@@ -353,6 +353,51 @@ class WhatIf(unittest.TestCase):
         self.assertEqual(config.load(toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0)
 
 
+    def test_forward_ledger_splits_seen_from_since(self):
+        toml = str(self.folder / "workbench.toml")
+        days = self.data["meta"]["sessions"]
+        early = dict(self.data, rows=[r for r in self.data["rows"] if r["d"] <= days[3]])      # what the proposer could see
+        self.assertEqual(proposals.forward(config.load(toml, approved=False), self.data)["approved"], [])
+        doc = proposals.submit(self.cfg, early, "Gap fade", {"spread": 2.0}, {"stop_pct": 40}, "wider spread, wider stop")
+        proposals.decide(self.cfg, doc["id"], True, "me")
+        base = config.load(toml, approved=False)
+        self.assertEqual(base.strategy("Gap fade").rules[1].conditions[0].value, 1.0)
+        (one,) = proposals.forward(base, self.data)["approved"]
+        self.assertEqual((one["id"], one["seen_to"], one["changes"]), (doc["id"], doc["evidence"]["last"], {"spread": 2.0}))
+        ev = doc["evidence"]
+        self.assertEqual(one["seen"]["sessions"], ev["sessions_scored"])
+        self.assertAlmostEqual(one["seen"]["difference"], ev["proposed"]["after_tax"] - ev["as_logged"]["after_tax"], places=2)
+        whole = whatif.evaluate(base, self.data, "Gap fade", {"spread": 2.0}, {"stop_pct": 40})
+        self.assertEqual(one["seen"]["sessions"] + one["since"]["sessions"], whole["sessions_scored"])
+        self.assertTrue(one["since"]["sessions"] > 0)
+        self.assertEqual(one["seen"]["newly_taken"] + one["since"]["newly_taken"], whole["newly_taken"])
+        # a second change is scored against the first, already in force
+        now = config.load(toml)
+        two = proposals.submit(now, self.data, "Gap fade", {"spread": 3.0}, reason="wider still")
+        proposals.decide(now, two["id"], True, "me")
+        second = proposals.forward(base, self.data)["approved"][1]
+        self.assertEqual(second["since"]["sessions"], 0)
+        self.assertAlmostEqual(second["seen"]["difference"], two["evidence"]["proposed"]["after_tax"] - two["evidence"]["as_logged"]["after_tax"], places=2)
+        self.assertEqual(cli.main(["proposals", toml, "forward"]), 0)
+
+    def test_time_of_day_rule(self):
+        raw = json.loads(json.dumps(BASE))
+        raw["strategy"][0]["rule"].append({"key": "late", "label": "Too late", "column": "time", "op": "<=", "value": "10:30"})
+        cfg = config.parse(raw)
+        st = cfg.strategies[0]
+        c = st.rules[1].conditions[0]
+        self.assertEqual((c.value, c.min, c.max, c.step, c.unit), (630.0, 510.0, 750.0, 5.0, "clock"))
+        row = {"s": 0, "px": 5.0, "m": 640, "v": {"spread_pct": 0.5}, "o": "late"}
+        self.assertEqual(whatif.outcome(st, row), "late")
+        self.assertEqual(whatif.outcome(st, row, {"late": 645.0}), "taken")
+        self.assertEqual(whatif.outcome(st, {**row, "o": "taken", "m": 600}, {"late": 590.0}), "late")
+        self.assertEqual(whatif.check_values(st, {"late": "11:00"}), {"late": 660.0})
+        with self.assertRaisesRegex(config.ConfigError, "outside the range"):
+            whatif.check_values(st, {"late": "15:00"})
+        with self.assertRaisesRegex(config.ConfigError, "expected a time"):
+            whatif.check_values(st, {"late": "noon"})
+
+
 class BarCache(unittest.TestCase):
     class Counting:
         """A bars adapter that counts what it is asked for."""
@@ -444,7 +489,7 @@ class AgentServer(unittest.TestCase):
         init = by_id[1]["result"]
         self.assertEqual((init["protocolVersion"], init["capabilities"]["resources"]["subscribe"]), ("2025-03-26", True))
         names = [t["name"] for t in by_id[2]["result"]["tools"]]
-        self.assertEqual(names, ["summary", "signals", "what_if", "propose", "proposals"])
+        self.assertEqual(names, ["summary", "signals", "what_if", "propose", "proposals", "forward"])
         self.assertFalse({"approve", "decide", "apply", "order", "trade"} & set(names), "no tool decides or acts")
         text = lambda i: json.loads(by_id[i]["result"]["content"][0]["text"])
         self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout"])
@@ -467,12 +512,14 @@ class AgentServer(unittest.TestCase):
     def test_read_only_has_no_propose(self):
         out = io.StringIO()
         messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-                    self.call(3, "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="x"), self.call(4, "what_if", strategy="Gap fade", values={"spread": 2.5})]
+                    self.call(3, "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="x"), self.call(4, "what_if", strategy="Gap fade", values={"spread": 2.5}),
+                    self.call(5, "forward")]
         agent.serve_stdio(self.toml, io.StringIO("".join(json.dumps(m) + "\n" for m in messages)), out, watch_seconds=0, read_only=True)
         r = {x["id"]: x for x in map(json.loads, out.getvalue().splitlines())}
         self.assertIn("read-only", r[1]["result"]["instructions"])
         self.assertNotIn("propose", r[1]["result"]["instructions"].split("read-only")[0][-200:])
-        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "proposals"])
+        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "proposals", "forward"])
+        self.assertEqual(json.loads(r[5]["result"]["content"][0]["text"])["approved"], [])
         self.assertEqual(r[3]["error"]["code"], -32602)
         self.assertFalse(r[4]["result"]["isError"])
         self.assertFalse((self.folder / "proposals").exists())

@@ -39,8 +39,9 @@ NUMBER, TEXT = {"type": "number"}, {"type": "string"}
 EXIT = {"type": "object", "description": "Another exit from the strategy's exit grid (see `summary`). A key left out keeps the configured value; null means none.",
         "properties": {"stop_pct": {"type": ["number", "null"]}, "target_pct": {"type": ["number", "null"]}, "time": {"type": "string", "description": "HH:MM"}},
         "additionalProperties": False}
-VALUES = {"type": "object", "description": "Thresholds to change, by name as `summary` lists them, e.g. {\"spread\": 1.5, \"momentum.gap\": 10}.",
-          "additionalProperties": NUMBER}
+VALUES = {"type": "object", "description": "Thresholds to change, by name as `summary` lists them, e.g. {\"spread\": 1.5, \"momentum.gap\": 10}. A threshold "
+                                           "on the column \"time\" (unit \"clock\") is minutes after midnight; you may send it as \"HH:MM\".",
+          "additionalProperties": {"type": ["number", "string"]}}
 TOOLS = [
     dict(name="summary", description="The strategies with their rules, thresholds (name, value, allowed range), exit and exit grid; the sessions covered; "
                                      "and for each strategy the count of signals by outcome and the as-logged modelled result. Reading a rule: a signal "
@@ -68,6 +69,9 @@ TOOLS = [
                       "required": ["strategy", "reason"], "additionalProperties": False}),
     dict(name="proposals", description="Proposals on file with their status (proposed, approved, rejected), the decision and its note.",
          inputSchema={"type": "object", "properties": {"status": {"type": "string", "enum": list(proposals.STATUSES)}}, "additionalProperties": False}),
+    dict(name="forward", description="How each approved change has done on sessions its proposer never saw: the change scored on the sessions it was chosen "
+                                     "from (`seen`) and on the sessions since (`since`). The honest test of a change. Few sessions since means little evidence.",
+         inputSchema={"type": "object", "properties": {}, "additionalProperties": False}),
 ]
 RESOURCES = [dict(uri="workbench://summary", name="Summary", mimeType="application/json", description="What the `summary` tool returns."),
              dict(uri="workbench://graph.ttl", name="Knowledge graph", mimeType="text/turtle",
@@ -205,6 +209,9 @@ class Workbench:
         if name == "proposals":
             cfg, _ = self.fresh()
             return [dict(proposals.summary(d), decision=d.get("decision")) for d in proposals.read_all(cfg, args.get("status"))]
+        if name == "forward":
+            _, data = self.fresh()
+            return proposals.forward(config_mod.load(self.path, approved=False), data)
         raise RpcError(-32602, f"unknown tool {name!r}")
 
     def read(self, uri):

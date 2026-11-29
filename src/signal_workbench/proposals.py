@@ -13,9 +13,10 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
-from .config import Config, ConfigError
+from .config import Config, ConfigError, apply_entries
 from .whatif import evaluate, exit_index
 
 STATUSES = ("proposed", "approved", "rejected")
@@ -99,6 +100,47 @@ def decide(config: Config, ident, approve, by, note=""):
         _write(ledger, entries)
     _write(folder(config) / f"{ident}.json", doc)
     return doc
+
+
+def forward(base: Config, data):
+    """The forward ledger: every approved change, scored on the sessions it was chosen from and on the sessions since.
+
+    `base` is the configuration WITHOUT approved changes (config.load(path, approved=False)). Each change is scored
+    against the thresholds in force just before it, so earlier approvals are laid on first. Both columns compare the
+    log with what the change would have done; that stays meaningful until the system that writes the log adopts the
+    change itself, after which the log already shows it and the difference falls to zero."""
+    ledger = folder(base) / "approved.json"
+    try:
+        entries = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else []
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"cannot read {ledger}: {exc}") from None
+    entries = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+    out = []
+    for n, e in enumerate(entries):
+        row = dict(id=e.get("id"), strategy=e.get("strategy"), changes=e.get("changes") or {}, exit=e.get("exit"), approved=e.get("approved"))
+        seen_to = str(e.get("approved") or "")[:10]
+        try:
+            seen_to = (get(base, e.get("id")).get("evidence") or {}).get("last") or seen_to
+        except (ConfigError, OSError, ValueError):
+            pass
+        try:
+            after = (dt.date.fromisoformat(seen_to) + dt.timedelta(days=1)).isoformat()
+            before = replace(base, strategies=apply_entries(base.strategies, entries[:n])[0])
+            parts = dict(seen=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), last=seen_to, by_session=False),
+                         since=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), first=after, by_session=False))
+        except (ConfigError, ValueError) as exc:
+            out.append(dict(row, cannot_score=str(exc)))
+            continue
+        row["seen_to"] = seen_to
+        for name, ev in parts.items():
+            n_s, diff = ev["sessions_scored"], round(ev["proposed"]["after_tax"] - ev["as_logged"]["after_tax"], 2)
+            row[name] = dict(sessions=n_s, as_logged_after_tax=ev["as_logged"]["after_tax"], with_change_after_tax=ev["proposed"]["after_tax"],
+                             difference=diff, difference_per_session=round(diff / n_s, 2) if n_s else None, sessions_better=ev["sessions_better"],
+                             sessions_worse=ev["sessions_worse"], newly_taken=ev["newly_taken"], newly_stopped=ev["newly_stopped"])
+        out.append(row)
+    return dict(approved=out, reading="`seen` is the sessions the change was chosen from; `since` is every session after them, which nobody had looked at "
+                "when it was approved. A change that helped in `seen` and not in `since` was fitted to the past. Both compare the log with the change; "
+                "once the system that writes the log adopts the change, the difference falls to zero. A model on minute bars, not an account.")
 
 
 def summary(doc):

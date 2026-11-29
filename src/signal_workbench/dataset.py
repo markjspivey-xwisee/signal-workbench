@@ -106,7 +106,7 @@ def collect(config: Config, log=lambda message: None):
         mine = [r for r in rows if config.strategies[r["s"]] is st]
         for rule in st.rules:
             for c in rule.conditions:
-                if mine and c.column != "price" and c.column not in columns[st.name]:
+                if mine and c.column not in ("price", "time") and c.column not in columns[st.name]:
                     log(f"strategy {st.name!r}: rule {rule.key!r} tests column {c.column!r}, which no signal carries")
         strategies.append(dict(
             name=st.name, side=st.side, notional=st.notional, live=st.live_index, stops=list(st.stops), targets=list(st.targets),

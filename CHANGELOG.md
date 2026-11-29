@@ -1,5 +1,11 @@
 # Changes
 
+## 0.6.0
+
+- Forward ledger: `signal-workbench proposals CONFIG forward`, and a `forward` tool for a connected session. Each
+  approved change is scored on the sessions it was chosen from and, separately, on the sessions since.
+- A rule can test the time of day: `column = "time"` with a clock time as its value.
+
 ## 0.5.0
 
 - Minute bars already read are kept in `.workbench-cache` and reused while their source is unchanged. An adapter

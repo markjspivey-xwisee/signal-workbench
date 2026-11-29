@@ -15,6 +15,7 @@ The connection is a [Model Context Protocol](https://modelcontextprotocol.io) (M
 | score a change of thresholds or exit against the log, saving nothing | `what_if` |
 | record a proposal, with a reason | `propose` |
 | see earlier proposals and how each was decided | `proposals` |
+| see how approved changes did on sessions nobody had looked at | `forward` |
 | read the whole build as RDF | the `workbench://graph.ttl` resource |
 
 It **cannot** approve a proposal, edit the configuration or a strategy file, or reach a broker or a running trading
@@ -52,6 +53,22 @@ approved value into live trading stays a separate, deliberate step of your own.
 
 Read the evidence the way you would read a salesman's chart: the change was chosen by looking at the same sessions
 it is scored on. Every answer the server gives says so.
+
+### The forward ledger
+
+The only fair test of a change is the sessions that came after it was chosen:
+
+```
+signal-workbench proposals workbench.toml forward
+```
+
+For every approved change this prints two lines: the sessions it was chosen from, and the sessions since. Each gives
+the after-tax difference the change makes against the log, in total and per session, and how many sessions were
+better and worse. A change that helped before and does not help since was fitted to the past. With few sessions since,
+it says little either way.
+
+Both lines compare the log with what the change would have done. Once you carry the change into your own trading
+system, the log already shows it and the difference falls to zero: read the ledger for the period in between.
 
 ## Two ways to run it
 
