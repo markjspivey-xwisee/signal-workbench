@@ -6,7 +6,12 @@ import unittest
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from signal_workbench import cli, config, dataset, graph, sample
+import io
+import threading
+import urllib.error
+import urllib.request
+
+from signal_workbench import agent, cli, config, dataset, graph, proposals, sample, whatif
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import DataError, parse_time
 
@@ -270,6 +275,169 @@ class Graph(unittest.TestCase):
         for part in ('<urn:a>\n    a sw:Signal', 'sw:detail "say \\"hi\\"\\nnow"', "sw:price 2.0", "sw:order 3", "sw:locked true", "sw:measure _:m1",
                      "_:m1\n    sw:value 1e-07", 'sw:date "2030-01-07"^^xsd:date'):
             self.assertIn(part, text)
+
+
+class WhatIf(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = sample.write(Path(self.tmp.name) / "p", seed=5, sessions=6)
+        self.cfg = config.load(self.folder / "workbench.toml")
+        self.data = dataset.collect(self.cfg)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_no_change_repeats_the_log(self):
+        for row in self.data["rows"]:
+            self.assertEqual(whatif.outcome(self.cfg.strategies[row["s"]], row), row["o"])
+        e = whatif.evaluate(self.cfg, self.data, "Gap fade")
+        self.assertEqual((e["newly_taken"], e["newly_stopped"], e["changed"]), (0, 0, {}))
+        self.assertEqual(e["as_logged"], e["proposed"])
+
+    def test_a_loosened_rule_lets_through_only_what_passes_the_others(self):
+        st = self.cfg.strategy("Gap fade")
+        e = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 4})
+        stopped = [r for r in self.data["rows"] if r["o"] == "spread" and self.cfg.strategies[r["s"]] is st]
+        self.assertTrue(stopped and 0 < e["newly_taken"] <= len(stopped))
+        for row in stopped:                                   # a signal the spread rule stopped never met the fee rule: it is tested now
+            fee_ok = row.get("v", {}).get("fee_pct", 0) <= 1.5
+            self.assertEqual(whatif.outcome(st, row, {"spread": 4}), ("taken" if fee_ok else "fee_cap") if row["v"]["spread_pct"] <= 4 else "spread")
+        tight = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 0.1})
+        self.assertTrue(tight["newly_stopped"] > 0 and tight["newly_taken"] == 0)
+        self.assertEqual(sum(tight["changed"].values()), tight["newly_stopped"] + sum(n for k, n in tight["changed"].items() if not k.startswith("taken")))
+
+    def test_marks_and_stopped_without_a_figure(self):
+        st = self.cfg.strategy("Gap fade")
+        base = {"s": 0, "px": 5.0, "v": {"spread_pct": 3.0, "fee_pct": 0.5}}
+        self.assertEqual(whatif.outcome(st, {**base, "o": "spread"}, {"spread": 4}), "taken")
+        self.assertEqual(whatif.outcome(st, {**base, "o": "spread", "ic": "paused"}, {"spread": 4}), "paused")
+        self.assertEqual(whatif.outcome(st, {**base, "o": "spread", "lk": 1}, {"spread": 4}), "spread")
+        self.assertEqual(whatif.outcome(st, {**base, "o": "no_shares"}, {"spread": 4}), "no_shares")
+        self.assertEqual(whatif.outcome(st, {"s": 0, "px": 5.0, "v": {"fee_pct": 0.5}, "o": "spread"}, {"spread": 4}), "spread")
+        self.assertEqual(whatif.outcome(st, {**base, "o": "taken"}, hold=False), "spread", "without holding, today's value decides")
+
+    def test_bad_requests_are_worded(self):
+        for values, exit, text in (({"nope": 1}, None, "no threshold"), ({"spread": 99}, None, "outside the range"), ({"spread": "1"}, None, "expected a number"),
+                                   (None, {"stop_pct": 33}, "not in the strategy's exit grid"), (None, {"stop": 10}, "unknown key")):
+            with self.assertRaisesRegex(config.ConfigError, text):
+                whatif.evaluate(self.cfg, self.data, "Gap fade", values, exit)
+        with self.assertRaisesRegex(config.ConfigError, "no strategy named"):
+            whatif.evaluate(self.cfg, self.data, "Nope")
+        e = whatif.evaluate(self.cfg, self.data, "Gap fade", exit={"stop_pct": None, "time": "13:00"})
+        self.assertEqual(e["exit"], {"stop_pct": None, "target_pct": None, "time": "13:00"})
+
+    def test_propose_decide_and_the_next_build(self):
+        toml = str(self.folder / "workbench.toml")
+        with self.assertRaisesRegex(config.ConfigError, "reason"):
+            proposals.submit(self.cfg, self.data, "Gap fade", {"spread": 2.0})
+        with self.assertRaisesRegex(config.ConfigError, "changes nothing"):
+            proposals.submit(self.cfg, self.data, "Gap fade", {"spread": 1.0}, reason="same")
+        doc = proposals.submit(self.cfg, self.data, "Gap fade", {"spread": 2.0}, {"stop_pct": 40}, "wider spread, wider stop", "test agent")
+        self.assertEqual((doc["status"], doc["changes"], doc["configured"], doc["exit"]["stop_pct"]), ("proposed", {"spread": 2.0}, {"spread": 1.0}, 40.0))
+        self.assertEqual(doc["evidence"]["sessions_scored"], 6)
+        self.assertEqual(config.load(toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0, "a proposal alone changes nothing")
+        other = proposals.submit(self.cfg, self.data, "Breakout", {"momentum.gap": 10}, reason="lower gap")
+        self.assertEqual(cli.main(["proposals", toml]), 0)
+        self.assertEqual(cli.main(["proposals", toml, "approve"]), 2)                         # no id
+        self.assertEqual(cli.main(["proposals", toml, "reject", other["id"], "--note", "not convinced"]), 0)
+        self.assertEqual(cli.main(["proposals", toml, "approve", doc["id"], "--by", "me"]), 0)
+        self.assertEqual(cli.main(["proposals", toml, "approve", doc["id"]]), 2)              # already decided
+        self.assertEqual([d["status"] for d in proposals.read_all(self.cfg)].count("approved"), 1)
+        after = config.load(toml)
+        st = after.strategy("Gap fade")
+        self.assertEqual((st.rules[1].conditions[0].value, st.exit.stop_pct), (2.0, 40.0))
+        self.assertEqual(after.strategy("Breakout").rules[0].conditions[1].value, 20.0, "the rejected one is not applied")
+        self.assertTrue(any("applied to 'Gap fade'" in note for note in after.applied))
+        off = (self.folder / "workbench.toml").read_text(encoding="utf-8") + "\n[agents]\napply_approved = false\n"
+        (self.folder / "workbench.toml").write_text(off, encoding="utf-8")
+        self.assertEqual(config.load(toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0)
+
+
+class AgentServer(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = sample.write(Path(self.tmp.name) / "p", seed=5, sessions=3)
+        self.toml = self.folder / "workbench.toml"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def talk(self, *messages):
+        out = io.StringIO()
+        agent.serve_stdio(self.toml, io.StringIO("".join(json.dumps(m) + "\n" for m in messages)), out, watch_seconds=0)
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    @staticmethod
+    def call(i, name, **arguments):
+        return {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+
+    def test_a_session_over_stdio(self):
+        replies = self.talk(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test client", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            self.call(3, "summary"),
+            self.call(4, "signals", strategy="Gap fade", outcome="taken", limit=3),
+            self.call(5, "what_if", strategy="Gap fade", values={"spread": 2.5}),
+            self.call(6, "what_if", strategy="Gap fade", values={"spread": 250}),
+            self.call(7, "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="more signals pass"),
+            self.call(8, "proposals"),
+            {"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "workbench://graph.ttl"}},
+            {"jsonrpc": "2.0", "id": 10, "method": "resources/subscribe", "params": {"uri": "workbench://summary"}},
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "approve", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 12, "method": "no/such"})
+        by_id = {r["id"]: r for r in replies}
+        self.assertEqual(len(replies), 12, "the notification gets no reply")
+        init = by_id[1]["result"]
+        self.assertEqual((init["protocolVersion"], init["capabilities"]["resources"]["subscribe"]), ("2025-03-26", True))
+        names = [t["name"] for t in by_id[2]["result"]["tools"]]
+        self.assertEqual(names, ["summary", "signals", "what_if", "propose", "proposals"])
+        self.assertFalse({"approve", "decide", "apply", "order", "trade"} & set(names), "no tool decides or acts")
+        text = lambda i: json.loads(by_id[i]["result"]["content"][0]["text"])
+        self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout"])
+        self.assertIn("momentum.gap", [t["name"] for r in text(3)["strategies"][1]["rules"] for t in r["thresholds"]])
+        self.assertTrue(0 < text(4)["returned"] <= 3 and all(s["outcome"] == "taken" for s in text(4)["signals"]))
+        self.assertGreater(text(5)["newly_taken"], 0)
+        self.assertTrue(by_id[6]["result"]["isError"] and "outside the range" in by_id[6]["result"]["content"][0]["text"])
+        self.assertEqual(text(7)["recorded"]["by"], "test client")
+        self.assertEqual([(p["status"], p["decision"]) for p in text(8)], [("proposed", None)])
+        self.assertIn("a sw:Workbench", by_id[9]["result"]["contents"][0]["text"])
+        self.assertEqual(by_id[10]["result"], {})
+        self.assertEqual(by_id[11]["error"]["code"], -32602)
+        self.assertEqual(by_id[12]["error"]["code"], -32601)
+        self.assertEqual(config.load(self.toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0, "proposing changed nothing")
+
+    def test_http_needs_the_token(self):
+        token = agent.token_for(self.toml)
+        self.assertEqual(token, agent.token_for(self.toml))
+        server = agent.make_http_server(self.toml, 0, token)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def post(path, body, headers=None):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **(headers or {})})
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        raw = resp.read()
+                        return resp.status, json.loads(raw) if raw else None
+                except urllib.error.HTTPError as exc:
+                    return exc.code, None
+            ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+            self.assertEqual(post("/mcp/wrong", ping)[0], 404)
+            self.assertEqual(post("/mcp", ping)[0], 404)
+            self.assertEqual(post("/", ping)[0], 404)
+            self.assertEqual(post(f"/mcp/{token}", ping), (200, {"jsonrpc": "2.0", "id": 1, "result": {}}))
+            self.assertEqual(post("/mcp", ping, {"Authorization": f"Bearer {token}"})[0], 200)
+            self.assertEqual(post(f"/mcp/{token}", {"jsonrpc": "2.0", "method": "notifications/initialized"}), (202, None))
+            status, body = post(f"/mcp/{token}", self.call(2, "what_if", strategy="Breakout", values={"momentum.gap": 10}))
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body["result"]["content"][0]["text"])["strategy"], "Breakout")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
 
 
 if __name__ == "__main__":

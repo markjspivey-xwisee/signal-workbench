@@ -9,3 +9,4 @@ workbench.html
 /private/
 *.local.toml
 /examples/
+.workbench-agent-token

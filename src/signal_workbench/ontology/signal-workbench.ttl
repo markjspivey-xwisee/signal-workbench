@@ -35,6 +35,9 @@ sw:Signal a owl:Class ; rdfs:label "Signal" ; rdfs:subClassOf prov:Entity ;
 sw:Measure a owl:Class ; rdfs:label "Measure" ;
     rdfs:comment "A number known when a signal fired, named by the column a condition can test." .
 
+sw:Proposal a owl:Class ; rdfs:label "Proposal" ; rdfs:subClassOf prov:Entity ;
+    rdfs:comment "A suggested change to a strategy's thresholds or exit, with the evidence computed for it. It has no effect until a person approves it." .
+
 # ---------------------------------------------------------------- workbench and strategy
 
 sw:hasStrategy a owl:ObjectProperty ; rdfs:domain sw:Workbench ; rdfs:range sw:Strategy ; rdfs:label "has strategy" .

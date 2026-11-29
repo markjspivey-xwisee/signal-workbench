@@ -16,6 +16,8 @@ MARKER = "/*__WORKBENCH_DATA__*/null"
 
 
 def collect(config: Config, log=lambda message: None):
+    for note in config.applied:
+        log(note)
     signals = list(make("signals", config.signals, config).signals())
     bars_source = make("bars", config.bars, config)
     trades_source = make("trades", config.trades, config)

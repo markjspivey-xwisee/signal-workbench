@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
 import sys
 from pathlib import Path
 
-from . import __version__, config as config_mod, dataset, graph, sample
+from . import __version__, agent, config as config_mod, dataset, graph, proposals, sample
 from .config import ConfigError
 from .sources import DataError
 
@@ -27,6 +29,16 @@ def main(argv=None):
     p.add_argument("config")
     p.add_argument("-o", "--output", help="the file to write (default: workbench.ttl beside the configuration)")
     p.add_argument("--base", default=graph.DEFAULT_BASE, help=f"what every IRI minted for your data starts with (default: {graph.DEFAULT_BASE})")
+    p = sub.add_parser("serve", help="let an AI chat session connect (MCP): it can read, run what-ifs and propose; it cannot approve or change anything")
+    p.add_argument("config")
+    p.add_argument("--http", type=int, metavar="PORT", help="serve over HTTP on this port instead of stdin/stdout")
+    p.add_argument("--host", default="127.0.0.1", help="address to listen on with --http (default: this computer only)")
+    p = sub.add_parser("proposals", help="list what agents proposed, look at one, and approve or reject it")
+    p.add_argument("config")
+    p.add_argument("action", nargs="?", default="list", choices=("list", "show", "approve", "reject"))
+    p.add_argument("id", nargs="?")
+    p.add_argument("--note", default="", help="a note kept with the decision")
+    p.add_argument("--by", default=None, help="who decides (default: your login name)")
     p = sub.add_parser("ontology", help="write the vocabulary (Turtle) and the JSON-LD context for strategy files into a folder")
     p.add_argument("folder")
     args = parser.parse_args(argv)
@@ -45,6 +57,39 @@ def main(argv=None):
                 print(path)
             return 0
         cfg = config_mod.load(args.config)
+        if args.command == "serve":
+            if args.http is None:
+                return agent.serve_stdio(args.config)
+            token = agent.token_for(args.config)
+            server = agent.make_http_server(args.config, args.http, token, args.host)
+            say(f"listening on http://{args.host}:{args.http}/mcp/{token}\nThe last part of that address is the key: anyone who has it can read this workbench. Ctrl-C stops.")
+            if args.host not in ("127.0.0.1", "localhost", "::1"):
+                say("WARNING: listening beyond this computer. Plain HTTP is not encrypted; put HTTPS in front before using it over a network.")
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
+            return 0
+        if args.command == "proposals":
+            if args.action == "list":
+                found = proposals.read_all(cfg)
+                for d in found:
+                    s = proposals.summary(d)
+                    print(f"{s['id']}  {s['status']:9}  {s['strategy']}: {s['changes'] or ''} {s['exit'] or ''}  after-tax {s['after_tax_as_logged']} -> {s['after_tax_proposed']}  by {s['by']}")
+                if not found:
+                    print("no proposals")
+                return 0
+            if not args.id:
+                say(f"error: 'proposals {args.action}' needs a proposal id (see 'proposals list')")
+                return 2
+            if args.action == "show":
+                print(json.dumps(proposals.get(cfg, args.id), indent=1, ensure_ascii=False))
+                return 0
+            doc = proposals.decide(cfg, args.id, args.action == "approve", args.by or getpass.getuser(), args.note)
+            print(f"{doc['id']} {doc['status']}" + (". The next build uses it." if doc["status"] == "approved" else ""))
+            return 0
         if args.command == "graph":
             out = Path(args.output) if args.output else Path(args.config).resolve().parent / "workbench.ttl"
             n = graph.write(cfg, dataset.collect(cfg, say), out, args.base)

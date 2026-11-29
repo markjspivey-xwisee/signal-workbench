@@ -1,5 +1,13 @@
 # Changes
 
+## 0.4.0
+
+- `signal-workbench serve`: an MCP server, over stdin/stdout or HTTP, so a person's own Claude or ChatGPT session can
+  read the workbench, score what-ifs and propose changes. It has no tool to approve or change anything.
+- Proposals: one JSON file each, with evidence the workbench computes. `signal-workbench proposals` lists, shows,
+  approves and rejects. Approved changes are read from `proposals/approved.json` at the next build.
+- What-if in Python (`whatif.py`), the same rules as the page.
+
 ## 0.3.0
 
 - A strategy can be a data file of its own, TOML or JSON-LD, named by `[workbench] strategies`.

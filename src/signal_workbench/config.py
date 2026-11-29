@@ -8,7 +8,7 @@ import datetime as dt
 import json
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -133,6 +133,8 @@ class Config:
     trades: Source | None
     strategies: tuple
     base_dir: Path = field(default_factory=Path.cwd)
+    proposals: str = "proposals"  # folder where proposals are kept, and approved.json with the ones a person approved
+    applied: tuple = ()           # what was read from approved.json, as sentences for the build log
 
     def strategy(self, name):
         for s in self.strategies:
@@ -303,6 +305,43 @@ def strategy_tables(path):
     raise ConfigError(f"strategy file {path}: only .toml, .jsonld and .json are read")
 
 
+def apply_approved(strategies, ledger: Path):
+    """Thresholds and exits a person approved (proposals.py writes the ledger), laid over the strategies in the order
+    they were approved. Returns (strategies, notes). An entry that no longer fits is skipped and says why."""
+    try:
+        entries = json.loads(ledger.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return strategies, (f"approved changes NOT applied: cannot read {ledger}: {exc}",)
+    strategies, notes = list(strategies), []
+    for e in entries if isinstance(entries, list) else ():
+        i = next((n for n, s in enumerate(strategies) if s.name == e.get("strategy")), None)
+        if i is None:
+            notes.append(f"approved {e.get('id')} skipped: no strategy named {e.get('strategy')!r}")
+            continue
+        st, done = strategies[i], []
+        for key, value in (e.get("changes") or {}).items():
+            hit = [(r, c) for r in st.rules for c in r.conditions if c.id == key]
+            if not hit or isinstance(value, bool) or not isinstance(value, (int, float)) or not hit[0][1].min <= value <= hit[0][1].max:
+                notes.append(f"approved {e.get('id')}: {key} = {value!r} skipped (no such threshold now, or outside its range)")
+                continue
+            st = replace(st, rules=tuple(replace(r, conditions=tuple(replace(c, value=float(value)) if c.id == key else c for c in r.conditions)) for r in st.rules))
+            done.append(f"{key} = {value:g}")
+        ex = e.get("exit")
+        if isinstance(ex, dict):
+            try:
+                new = Exit(ex.get("stop_pct"), ex.get("target_pct"), parse_clock(ex.get("time"), "exit time"))
+                if new.stop_pct not in st.stops or new.target_pct not in st.targets or new.time not in st.times:
+                    raise ConfigError("not in the exit grid")
+                st = replace(st, exit=new)
+                done.append(f"exit stop {new.stop_pct}, target {new.target_pct}, time {clock(new.time)}")
+            except ConfigError:
+                notes.append(f"approved {e.get('id')}: exit skipped (it is no longer in the strategy's exit grid)")
+        strategies[i] = st
+        if done:
+            notes.append(f"approved {e.get('id')} applied to {st.name!r}: {', '.join(done)}")
+    return tuple(strategies), tuple(notes)
+
+
 def load(path) -> Config:
     path = Path(path)
     try:
@@ -344,6 +383,12 @@ def parse(raw: dict, base_dir=None) -> Config:
         raise ConfigError("at least one [[strategy]] is required, in the configuration or in a file named by [workbench] strategies")
     if len({s.name for s in strategies}) != len(strategies):
         raise ConfigError("strategy names must be unique")
+    agents = raw.get("agents") or {}
+    proposals_dir = str(agents.get("proposals", "proposals"))
+    applied = ()
+    ledger = (root / proposals_dir if not Path(proposals_dir).is_absolute() else Path(proposals_dir)) / "approved.json"
+    if agents.get("apply_approved", True) and base_dir and ledger.exists():
+        strategies, applied = apply_approved(strategies, ledger)
     rollover = wb.get("session_rollover")
     model = raw.get("model") or {}
     price_check = _number(model, "price_check", "[model]", default=2.0)
@@ -358,4 +403,4 @@ def parse(raw: dict, base_dir=None) -> Config:
                   spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),
                   signals=_source(sources, "signals", True),
                   bars=_source(sources, "bars", False), trades=_source(sources, "trades", False), strategies=strategies,
-                  base_dir=Path(base_dir) if base_dir else Path.cwd())
+                  base_dir=Path(base_dir) if base_dir else Path.cwd(), proposals=proposals_dir, applied=applied)

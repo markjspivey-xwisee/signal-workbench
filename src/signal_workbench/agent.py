@@ -1,0 +1,347 @@
+"""Let an AI chat session work with the workbench: read it, run what-ifs, and PROPOSE changes.
+
+This is a Model Context Protocol (MCP) server. A person connects their own Claude or ChatGPT session to it, so the
+model runs on that person's subscription: this program holds no API key and never calls a model itself.
+
+    signal-workbench serve workbench.toml                 over stdin/stdout, for a desktop app that starts it
+    signal-workbench serve workbench.toml --http 8765     over HTTP, for a client that connects to a URL
+
+What a connected session can do: read the summary, the signals and the graph; score a what-if; write a proposal.
+What it cannot do: approve a proposal, change the configuration, or reach a broker. There is no tool for those.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import secrets
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import __version__, config as config_mod, dataset, graph, proposals, whatif
+from .config import ConfigError
+from .sources import DataError
+
+PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+INSTRUCTIONS = (
+    "A signal workbench: every signal a trading system produced, the rule that stopped it or that it was taken, and a "
+    "modelled result for each. Start with `summary`. Use `signals` to look at rows and `what_if` to score a change of "
+    "thresholds or exit against the log. Results are a model on minute bars, not an account, and a change scored on the "
+    "sessions it was chosen from looks better than it is: say so when you report. You cannot change anything here. To "
+    "suggest a change, call `propose` with a plain reason; a person approves or rejects it at the command line.")
+NUMBER, TEXT = {"type": "number"}, {"type": "string"}
+EXIT = {"type": "object", "description": "Another exit from the strategy's exit grid (see `summary`). A key left out keeps the configured value; null means none.",
+        "properties": {"stop_pct": {"type": ["number", "null"]}, "target_pct": {"type": ["number", "null"]}, "time": {"type": "string", "description": "HH:MM"}},
+        "additionalProperties": False}
+VALUES = {"type": "object", "description": "Thresholds to change, by name as `summary` lists them, e.g. {\"spread\": 1.5, \"momentum.gap\": 10}.",
+          "additionalProperties": NUMBER}
+TOOLS = [
+    dict(name="summary", description="The strategies with their rules, thresholds (name, value, allowed range), exit and exit grid; the sessions covered; "
+                                     "and for each strategy the count of signals by outcome and the as-logged modelled result.",
+         inputSchema={"type": "object", "properties": {}, "additionalProperties": False}),
+    dict(name="signals", description="Signals as rows: session, time, symbol, price, measures, outcome as logged, modelled net dollars under the configured exit, "
+                                     "real result, and why a signal is not modelled. Filter and page; at most 200 rows a call.",
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "session": {"type": "string", "description": "YYYY-MM-DD"}, "outcome": TEXT, "symbol": TEXT,
+                                                       "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": {"type": "integer", "minimum": 0}},
+                      "additionalProperties": False}),
+    dict(name="what_if", description="Score a change against the log without saving anything: totals as logged and as proposed (after spread, fees and the tax test), "
+                                     "how many signals change outcome, and the result session by session. A rule whose thresholds you do not change keeps each "
+                                     "signal's logged decision.",
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "values": VALUES, "exit": EXIT, "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
+                                                       "to": {"type": "string", "description": "last session, YYYY-MM-DD"}},
+                      "required": ["strategy"], "additionalProperties": False}),
+    dict(name="propose", description="Record a proposal to change thresholds and/or the exit of one strategy. It changes nothing by itself: a person approves or rejects "
+                                     "it later. The evidence stored with it is computed by the workbench, over all sessions. Give an honest reason, including doubts.",
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "changes": VALUES, "exit": EXIT, "reason": TEXT,
+                                                       "by": {"type": "string", "description": "who is proposing, e.g. the assistant's name and the person it works for"}},
+                      "required": ["strategy", "reason"], "additionalProperties": False}),
+    dict(name="proposals", description="Proposals on file with their status (proposed, approved, rejected), the decision and its note.",
+         inputSchema={"type": "object", "properties": {"status": {"type": "string", "enum": list(proposals.STATUSES)}}, "additionalProperties": False}),
+]
+RESOURCES = [dict(uri="workbench://summary", name="Summary", mimeType="application/json", description="What the `summary` tool returns."),
+             dict(uri="workbench://graph.ttl", name="Knowledge graph", mimeType="text/turtle", description="The configuration and every signal as RDF (Turtle)."),
+             dict(uri="workbench://proposals", name="Proposals", mimeType="application/json", description="Every proposal on file.")]
+
+
+class RpcError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Workbench:
+    """The configuration and data behind a server, reloaded when a file it was read from changes."""
+
+    def __init__(self, config_path):
+        self.path = Path(config_path).resolve()
+        self.lock = threading.Lock()
+        self.stamp = self.config = self.data = None
+
+    def _files(self):
+        files = [self.path]
+        cfg = self.config
+        if cfg is not None:
+            for source in (cfg.signals, cfg.bars, cfg.trades):
+                if source is not None and source.path:
+                    files.append(cfg.resolve(source.path))
+            files.append(proposals.folder(cfg))
+            files += [p for p in self.path.parent.glob("strategies/*") if p.is_file()]
+        return files
+
+    def signature(self):
+        out = []
+        for f in self._files():
+            try:
+                if f.is_dir():
+                    out += [(str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in sorted(f.iterdir()) if p.is_file()]
+                else:
+                    out.append((str(f), f.stat().st_mtime_ns, f.stat().st_size))
+            except OSError:
+                out.append((str(f), None, None))
+        return out
+
+    def fresh(self):
+        """(config, data), read again if something changed on disk."""
+        with self.lock:
+            stamp = self.signature()
+            if self.data is None or stamp != self.stamp:
+                self.config = config_mod.load(self.path)
+                self.data = dataset.collect(self.config)
+                self.stamp = self.signature()
+            return self.config, self.data
+
+    # ---- what the tools return
+    def summary(self):
+        cfg, data = self.fresh()
+        out = dict(title=cfg.title, generated=data["meta"]["generated"], timezone=str(cfg.timezone), sessions=dict(count=len(data["meta"]["sessions"]),
+                   first=(data["meta"]["sessions"] or [None])[0], last=(data["meta"]["sessions"] or [None])[-1]), tax_rate=cfg.tax_rate,
+                   approved_changes_in_force=list(cfg.applied), strategies=[])
+        for i, st in enumerate(cfg.strategies):
+            rows = [r for r in data["rows"] if r["s"] == i]
+            counts = {}
+            for r in rows:
+                counts[r["o"]] = counts.get(r["o"], 0) + 1
+            out["strategies"].append(dict(
+                name=st.name, side=st.side, notional=st.notional, signals=len(rows), outcomes=dict(sorted(counts.items(), key=lambda kv: -kv[1])),
+                not_modelled=sum(1 for r in rows if "mn" in r), as_logged=whatif.total(cfg, st, [r for r in rows if r["o"] == "taken"]),
+                exit=dict(stop_pct=st.exit.stop_pct, target_pct=st.exit.target_pct, time=config_mod.clock(st.exit.time)),
+                exit_grid=dict(stops=list(st.stops), targets=list(st.targets), times=[config_mod.clock(t) for t in st.times]),
+                rules=[dict(key=r.key, label=r.label, thresholds=[dict(name=c.id, label=c.label, column=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
+                                                                       step=c.step, unit=c.unit, group=c.group, missing=c.missing) for c in r.conditions]) for r in st.rules]))
+        return out
+
+    def signals(self, strategy=None, session=None, outcome=None, symbol=None, limit=50, offset=0):
+        cfg, data = self.fresh()
+        if strategy is not None and cfg.strategy(strategy) is None:
+            raise ConfigError(f"no strategy named {strategy!r}; there are: {', '.join(s.name for s in cfg.strategies)}")
+        rows = [r for r in data["rows"] if (strategy is None or cfg.strategies[r["s"]].name == strategy) and (session is None or r["d"] == session)
+                and (outcome is None or r["o"] == outcome) and (symbol is None or r["sym"].upper() == str(symbol).upper())]
+        limit, offset = max(1, min(200, int(limit))), max(0, int(offset))
+        out = []
+        for r in rows[offset:offset + limit]:
+            st = cfg.strategies[r["s"]]
+            one = whatif.total(cfg, st, [r])
+            row = dict(id=r["id"], strategy=st.name, session=r["d"], time=r["t"], symbol=r["sym"], side=r["side"], price=r.get("px"), outcome=r["o"],
+                       measures=r.get("v") or {}, modelled_net=one["net"] if one["modelled"] else None)
+            for key, name in (("real", "real_result"), ("mn", "not_modelled_because"), ("det", "detail"), ("w", "weight"), ("ic", "if_cleared")):
+                if key in r:
+                    row[name] = r[key]
+            if r.get("lk"):
+                row["locked"] = True
+            out.append(row)
+        return dict(matching=len(rows), offset=offset, returned=len(out), signals=out)
+
+    def call(self, name, args, client="an agent"):
+        if not isinstance(args, dict):
+            raise ConfigError("arguments must be an object")
+        if name == "summary":
+            return self.summary()
+        if name == "signals":
+            return self.signals(**{k: args[k] for k in ("strategy", "session", "outcome", "symbol", "limit", "offset") if args.get(k) is not None})
+        if name == "what_if":
+            cfg, data = self.fresh()
+            return whatif.evaluate(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"))
+        if name == "propose":
+            cfg, data = self.fresh()
+            doc = proposals.submit(cfg, data, args.get("strategy"), args.get("changes"), args.get("exit"), args.get("reason", ""), args.get("by") or client)
+            return dict(recorded=proposals.summary(doc), next="Nothing has changed. A person decides with: signal-workbench proposals approve|reject " + doc["id"])
+        if name == "proposals":
+            cfg, _ = self.fresh()
+            return [dict(proposals.summary(d), decision=d.get("decision")) for d in proposals.read_all(cfg, args.get("status"))]
+        raise RpcError(-32602, f"unknown tool {name!r}")
+
+    def read(self, uri):
+        if uri == "workbench://summary":
+            return "application/json", json.dumps(self.summary(), indent=1)
+        if uri == "workbench://graph.ttl":
+            cfg, data = self.fresh()
+            return "text/turtle", graph.to_turtle(graph.triples(cfg, data))
+        if uri == "workbench://proposals":
+            return "application/json", json.dumps(proposals.read_all(self.fresh()[0]), indent=1)
+        raise RpcError(-32002, f"unknown resource {uri!r}")
+
+
+class Session:
+    """One connected client. `handle` takes one JSON-RPC message and returns the reply, or None for a notification."""
+
+    def __init__(self, workbench: Workbench):
+        self.wb, self.client, self.subscribed = workbench, "an agent", set()
+
+    def handle(self, msg):
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+            if isinstance(msg, dict) and "method" not in msg:
+                return None                                   # a response to something we never asked: ignore
+            return dict(jsonrpc="2.0", id=msg.get("id") if isinstance(msg, dict) else None, error=dict(code=-32600, message="not a JSON-RPC 2.0 request"))
+        if "id" not in msg:
+            return None                                       # a notification (e.g. notifications/initialized)
+        try:
+            return dict(jsonrpc="2.0", id=msg["id"], result=self.result(msg["method"], msg.get("params") or {}))
+        except RpcError as exc:
+            return dict(jsonrpc="2.0", id=msg["id"], error=dict(code=exc.code, message=str(exc)))
+        except Exception as exc:                              # noqa: BLE001  a client must get an answer, not a dead server
+            return dict(jsonrpc="2.0", id=msg["id"], error=dict(code=-32603, message=f"{type(exc).__name__}: {exc}"))
+
+    def result(self, method, params):
+        if method == "initialize":
+            info = params.get("clientInfo") or {}
+            self.client = str(info.get("name") or "an agent")[:100]
+            asked = params.get("protocolVersion")
+            return dict(protocolVersion=asked if asked in PROTOCOLS else PROTOCOLS[0], capabilities=dict(tools={}, resources=dict(subscribe=True)),
+                        serverInfo=dict(name="signal-workbench", version=__version__), instructions=INSTRUCTIONS)
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return dict(tools=TOOLS)
+        if method == "tools/call":
+            try:
+                out = self.wb.call(params.get("name"), params.get("arguments") or {}, self.client)
+                return dict(content=[dict(type="text", text=json.dumps(out, indent=1, ensure_ascii=False))], isError=False)
+            except (ConfigError, DataError, ValueError, TypeError) as exc:      # the model can read this and try again
+                return dict(content=[dict(type="text", text=f"error: {exc}")], isError=True)
+        if method == "resources/list":
+            return dict(resources=RESOURCES)
+        if method == "resources/templates/list":
+            return dict(resourceTemplates=[])
+        if method == "prompts/list":
+            return dict(prompts=[])
+        if method == "resources/read":
+            mime, text = self.wb.read(params.get("uri"))
+            return dict(contents=[dict(uri=params.get("uri"), mimeType=mime, text=text)])
+        if method in ("resources/subscribe", "resources/unsubscribe"):
+            uri = params.get("uri")
+            if uri not in {r["uri"] for r in RESOURCES}:
+                raise RpcError(-32002, f"unknown resource {uri!r}")
+            (self.subscribed.add if method.endswith("/subscribe") else self.subscribed.discard)(uri)
+            return {}
+        raise RpcError(-32601, f"method {method!r} is not supported")
+
+
+def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0):
+    """One session over stdin/stdout, one JSON message a line. With `watch_seconds`, a subscribed client is told when
+    the data behind a resource changes."""
+    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    wb = Workbench(config_path)
+    wb.fresh()                                               # fail now, with a worded error, if the configuration is wrong
+    session, out_lock, stop = Session(wb), threading.Lock(), threading.Event()
+
+    def send(msg):
+        with out_lock:
+            stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            stdout.flush()
+
+    def watch():
+        seen = wb.signature()
+        while not stop.wait(watch_seconds):
+            now = wb.signature()
+            if now != seen:
+                seen = now
+                for uri in sorted(session.subscribed):
+                    send(dict(jsonrpc="2.0", method="notifications/resources/updated", params=dict(uri=uri)))
+
+    if watch_seconds:
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        for line in stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                send(dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="not JSON")))
+                continue
+            for one in msg if isinstance(msg, list) else [msg]:
+                reply = session.handle(one)
+                if reply is not None:
+                    send(reply)
+    finally:
+        stop.set()
+    return 0
+
+
+def make_http_server(config_path, port, token, host="127.0.0.1"):
+    """An HTTP server speaking MCP's Streamable HTTP transport in its simplest form: each POST of one JSON-RPC message
+    gets one JSON answer. There is no server-to-client stream, so no change notifications over HTTP.
+
+    The address is http://<host>:<port>/mcp/<token>. The token is the only thing that lets a client in."""
+    wb = Workbench(config_path)
+    wb.fresh()
+    session = Session(wb)                                    # no per-client state is kept over HTTP
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "signal-workbench/" + __version__
+
+        def log_message(self, fmt, *args):                   # the token is in the path: never log request lines
+            pass
+
+        def _send(self, status, body=None, mime="application/json"):
+            data = b"" if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode("utf-8"))
+            self.send_response(status)
+            if data:
+                self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _allowed(self):
+            path = self.path.split("?", 1)[0].rstrip("/")
+            bearer = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+            given = path[len("/mcp/"):] if path.startswith("/mcp/") else (bearer if path == "/mcp" else "")
+            return bool(given) and hmac.compare_digest(given.encode(), token.encode())
+
+        def do_GET(self):
+            self._send(405 if self._allowed() else 404)      # no stream is offered; an unknown path says nothing
+
+        def do_DELETE(self):
+            self._send(405 if self._allowed() else 404)
+
+        def do_POST(self):
+            if not self._allowed():
+                return self._send(404)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= 1_000_000:
+                    return self._send(413 if length > 1_000_000 else 400)
+                msg = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return self._send(400, dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="not JSON")))
+            replies = [r for r in (session.handle(m) for m in (msg if isinstance(msg, list) else [msg])) if r is not None]
+            if not replies:
+                return self._send(202)
+            self._send(200, replies if isinstance(msg, list) else replies[0])
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def token_for(config_path):
+    """The access token for the HTTP server: kept beside the configuration so the address stays the same between runs."""
+    file = Path(config_path).resolve().parent / ".workbench-agent-token"
+    if file.exists():
+        token = file.read_text(encoding="utf-8").strip()
+        if len(token) >= 32:
+            return token
+    token = secrets.token_urlsafe(32)
+    file.write_text(token + "\n", encoding="utf-8")
+    return token

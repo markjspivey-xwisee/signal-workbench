@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-workbench"
-version = "0.3.0"
+version = "0.4.0"
 description = "See every signal a trading system produced, the rule that stopped it, and what each rule cost."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = []
-keywords = ["trading", "signals", "backtesting", "what-if", "analysis", "rdf", "knowledge-graph"]
+keywords = ["trading", "signals", "backtesting", "what-if", "analysis", "rdf", "knowledge-graph", "mcp"]
 
 [project.scripts]
 signal-workbench = "signal_workbench.cli:main"

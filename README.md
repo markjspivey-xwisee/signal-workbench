@@ -4,7 +4,7 @@ See every signal your trading system produced, the one rule that stopped it (or 
 rule cost you.
 
 It builds a single self-contained HTML page from three tables: your signals, minute bars, and (optionally) your real
-results. The page works offline, sends nothing anywhere, and cannot place or change an order.
+results. The page works offline and sends nothing anywhere. Nothing in this project can place or change an order.
 
 It is not tied to any broker, data vendor or trading framework. The built-in readers take CSV files; anything else
 is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
@@ -35,6 +35,10 @@ is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
 - **A knowledge graph.** `signal-workbench graph` writes the configuration and every signal as RDF (Turtle or
   JSON-LD) against a small vocabulary shipped with the package, so the same data can be queried with SPARQL or joined with other
   graphs. See [docs/graph.md](docs/graph.md).
+
+- **Connect your own AI chat session.** `signal-workbench serve` lets a Claude or ChatGPT session read the workbench,
+  run what-ifs and propose changes, on that person's own subscription: no API key lives here. It can propose; only a
+  person at the command line can approve. See [docs/agents.md](docs/agents.md).
 
 A signal whose logged price is far from what actually traded (a bad feed price) is flagged and left out of the model
 rather than counted as an enormous gain or loss.
@@ -76,7 +80,7 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
 ## Status
 
-Version 0.3. The data contract and the vocabulary may still change before 1.0. Not yet built: Parquet input, rules on text columns or on
+Version 0.4. The data contract, the vocabulary and the agent tools may still change before 1.0. Not yet built: Parquet input, rules on text columns or on
 the time of day, and re-running a strategy's own pattern detection with other settings.
 
 ## Licence
