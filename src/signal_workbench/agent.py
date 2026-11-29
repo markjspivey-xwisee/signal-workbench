@@ -101,6 +101,18 @@ class Workbench:
                 out.append((str(f), None, None))
         return out
 
+    def warm(self):
+        """Check the configuration now (a worded error if it is wrong), then read the data in the background, so a
+        client's first message is answered at once even when the data takes a minute to read."""
+        config_mod.load(self.path)
+
+        def read():
+            try:
+                self.fresh()
+            except Exception:                                 # noqa: BLE001  the first tool call will report it
+                pass
+        threading.Thread(target=read, daemon=True).start()
+
     def fresh(self):
         """(config, data), read again if something changed on disk."""
         with self.lock:
@@ -240,9 +252,13 @@ class Session:
 def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0):
     """One session over stdin/stdout, one JSON message a line. With `watch_seconds`, a subscribed client is told when
     the data behind a resource changes."""
+    if stdin is None and stdout is None:
+        # MCP is UTF-8 with "\n" line ends. Windows would otherwise use the console code page and "\r\n".
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     wb = Workbench(config_path)
-    wb.fresh()                                               # fail now, with a worded error, if the configuration is wrong
+    wb.warm()
     session, out_lock, stop = Session(wb), threading.Lock(), threading.Event()
 
     def send(msg):
@@ -251,6 +267,7 @@ def serve_stdio(config_path, stdin=None, stdout=None, watch_seconds=5.0):
             stdout.flush()
 
     def watch():
+        wb.fresh()                                           # wait for the first read, so its own files do not count as a change
         seen = wb.signature()
         while not stop.wait(watch_seconds):
             now = wb.signature()
@@ -286,7 +303,7 @@ def make_http_server(config_path, port, token, host="127.0.0.1"):
 
     The address is http://<host>:<port>/mcp/<token>. The token is the only thing that lets a client in."""
     wb = Workbench(config_path)
-    wb.fresh()
+    wb.warm()
     session = Session(wb)                                    # no per-client state is kept over HTTP
 
     class Handler(BaseHTTPRequestHandler):

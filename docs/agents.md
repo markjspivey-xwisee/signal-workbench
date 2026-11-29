@@ -90,6 +90,13 @@ Think before doing that: it publishes your signals to anyone holding the address
 The server has no accounts and no sign-in screen of its own. It also has not been tested against either product's
 connector yet; only against a scripted client that speaks the protocol. Expect to adjust.
 
+### What to expect
+
+The server answers a client's first message at once and reads the data in the background. With a lot of history
+the first question that needs data can take a while (about 45 seconds for 2,700 signals over 41 sessions of
+whole-market minute files); after that answers are immediate until a source file changes. The graph resource is
+large (megabytes for a few thousand signals): fine for a tool to load, too big for a model to read whole.
+
 ## Status
 
 Tested with a scripted client over both transports. Protocol versions answered: 2025-06-18, 2025-03-26, 2024-11-05.
