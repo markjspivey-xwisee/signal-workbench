@@ -1,0 +1,65 @@
+# Signal workbench
+
+See every signal your trading system produced, the one rule that stopped it (or that it was taken), and what each
+rule cost you.
+
+It builds a single self-contained HTML page from three tables: your signals, minute bars, and (optionally) your real
+results. The page works offline, sends nothing anywhere, and cannot place or change an order.
+
+It is not tied to any broker, data vendor or trading framework. The built-in readers take CSV files; anything else
+is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
+
+## What the page shows
+
+- **Funnel.** All signals, the count stopped by each rule, and the count taken, as logged and under "what-if".
+- **What-if sliders.** One per rule in your configuration. Move a threshold and the page re-tests every signal in the
+  browser: which would now be taken, which would now be stopped, and the modelled result of each group.
+- **Modelled exit.** Every signal with minute bars is priced under a grid of stops, targets and closing times. Pick
+  another exit and every number on the page follows.
+- **After-tax test.** Gross result, less a share of any gain, less fees. A rule change has to pay for itself after
+  costs, not before.
+- **Running result by session**, as logged against what-if, with the same numbers as a table.
+- **Signals table.** Every signal with its measures, outcome, what-if outcome, modelled result and real result.
+
+## Try it
+
+Needs Python 3.11 or later. No other dependencies.
+
+```
+pip install .
+signal-workbench sample my-example
+signal-workbench build my-example/workbench.toml
+```
+
+Open `my-example/workbench.html`. The sample data is synthetic: seeded random walks with made-up tickers.
+
+Without installing: `PYTHONPATH=src python -m signal_workbench sample my-example`.
+
+## Use your own data
+
+1. Write `signals.csv`: one row per signal, with `time, strategy, symbol, outcome`, a `price`, and one numeric column
+   for every measure a rule tests (spread, fee, relative volume, whatever your system knew at that moment).
+2. Provide minute bars as CSV, one file or one file per session.
+3. Optionally provide `trades.csv` with the real result of each taken signal.
+4. Describe your strategies, rules and exits in `workbench.toml`.
+5. `signal-workbench validate workbench.toml`, then `signal-workbench build workbench.toml`.
+
+The formats are specified in [docs/data-contract.md](docs/data-contract.md).
+
+## What the numbers mean, and do not mean
+
+- The modelled result is **a model, not an account**: one fixed position per signal, entered at the signal price,
+  priced on minute bars. A stop and a target touched inside the same minute count as the stop.
+- "What-if" can let through a signal that a rule stopped, and stop a signal that was taken. It cannot let through a
+  signal stopped for a reason that is not a rule in your configuration (no shares to borrow, an unfilled order):
+  those stay as logged.
+- A threshold tuned on the same sessions it is scored on will look better than it is. Keep sessions back.
+
+## Status
+
+Version 0.1. The data contract may still change before 1.0. Not yet built: a two-rule grid ("atlas"), replay through
+a session, Parquet input, and rules on text columns.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). Nothing here is financial advice.

@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{--page:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;--axis:#c3c2b7;
+  --s1:#2a78d6;--s2:#eb6834;--good:#0ca30c;--bad:#d03b3b;--accent:#256abf;--chip:#f0efec}
+@media (prefers-color-scheme:dark){:root{--page:#0d0d0d;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#898781;--grid:#2c2c2a;--axis:#383835;
+  --s1:#3987e5;--s2:#d95926;--good:#0ca30c;--bad:#e66767;--accent:#6da7ec;--chip:#2c2c2a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:0 0 10px}
+.sub{color:var(--ink2);font-size:12px;margin-bottom:16px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+.tabs{display:flex;flex-wrap:wrap;gap:4px}
+button,select,input[type=text]{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:5px 10px}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+button:focus-visible,select:focus-visible,input:focus-visible,th:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px;margin-bottom:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.tile{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:10px 12px}
+.tile .k{font-size:12px;color:var(--ink2)}.tile .n{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}.tile .h{font-size:11px;color:var(--muted)}
+.two{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,1.6fr);gap:14px}
+@media (max-width:820px){.two{grid-template-columns:1fr}}
+.rule{margin-bottom:12px}.rule label{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.rule input[type=range]{width:100%;accent-color:var(--accent)}
+.rule .live{font-size:11px;color:var(--muted)}
+.exits{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.exits label{font-size:12px;color:var(--ink2);display:block}.exits select{width:100%}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
+th{font-size:12px;color:var(--ink2);font-weight:600}td.r,th.r{text-align:right}
+th[data-sort]{cursor:pointer}
+.scroll{overflow-x:auto}
+.pos{color:var(--good)}.neg{color:var(--bad)}
+.chip{display:inline-block;background:var(--chip);border-radius:10px;padding:0 8px;font-size:12px}
+.chip.taken{background:var(--ink);color:var(--surface)}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--ink2);margin-bottom:6px}.key{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+#chart{position:relative}#chart svg{display:block;width:100%;height:auto}
+#tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:6px 8px;font-size:12px;display:none;min-width:150px}
+.note{font-size:12px;color:var(--muted);margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+<h1 id="title"></h1>
+<div class="sub" id="sub"></div>
+<div class="bar"><div class="tabs" id="tabs" role="group" aria-label="Strategy"></div></div>
+<div class="bar">
+  <label>From <select id="from"></select></label><label>To <select id="to"></select></label>
+  <button id="latest">Latest</button><button id="last5">Last 5</button><button id="all">All</button>
+</div>
+<div class="tiles" id="tiles"></div>
+<div class="two">
+  <div class="card"><h2>What-if</h2><div id="rules"></div>
+    <h2 style="margin-top:14px">Modelled exit</h2><div class="exits" id="exits"></div>
+    <div style="margin-top:12px"><button id="reset">Reset to configured values</button></div></div>
+  <div class="card"><h2>Funnel</h2><div class="scroll"><table id="funnel"></table></div>
+    <div class="note">Modelled result is what the signals in that row would have made if taken, under the exit selected on the left, after spread and fees.</div></div>
+</div>
+<div class="card"><h2>Running modelled result by session</h2>
+  <div class="legend"><span><span class="key" style="background:var(--s1)"></span>As logged</span><span><span class="key" style="background:var(--s2)"></span>What-if</span></div>
+  <div id="chart"><div id="tip"></div></div>
+  <details><summary class="note">Show as a table</summary><div class="scroll"><table id="daytable"></table></div></details>
+</div>
+<div class="card"><h2>Signals</h2>
+  <div class="bar"><input type="text" id="q" placeholder="Filter by symbol or detail" aria-label="Filter signals"><select id="fo" aria-label="Filter by outcome"></select><span class="note" id="count" style="margin:0"></span></div>
+  <div class="scroll"><table id="signals"></table></div>
+</div>
+<div class="note" id="foot"></div>
+</main>
+<script>
+"use strict";
+const DATA = /*__WORKBENCH_DATA__*/null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = v => v == null ? "–" : (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 0});
+const cls = v => v == null || v === 0 ? "" : v > 0 ? "pos" : "neg";
+const num = v => v == null ? "" : (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions;
+const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: ""};
+
+function label(st, key) {
+  if (key === "taken") return "Taken";
+  const r = st.rules.find(r => r.key === key);
+  return r ? r.label : key.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+}
+function measure(r, col) { return col === "price" ? (r.px ?? null) : (r.v && r.v[col] != null ? r.v[col] : null); }
+function passes(rule, value, limit) {
+  if (value == null) return rule.missing === "pass";
+  return rule.op === "<=" ? value <= limit : rule.op === ">=" ? value >= limit : rule.op === "<" ? value < limit : value > limit;
+}
+function whatIf(st, r) {
+  for (const rule of st.rules) if (!passes(rule, measure(r, rule.col), state.vals[rule.key])) return rule.key;
+  if (r.o === "taken" || st.rules.some(x => x.key === r.o)) return "taken";
+  return r.o;
+}
+function usd(st, r) {
+  if (!r.gx) return null;
+  const g = r.gx[state.exit];
+  if (g == null) return null;
+  const spread = measure(r, M.spread_column) ?? st.spread;
+  return g / 10000 * st.notional - spread / 100 * st.notional;
+}
+function fee(st, r) { return (measure(r, M.fee_column) ?? st.fee) / 100 * st.notional; }
+function total(st, rows) {
+  let g = 0, f = 0, n = 0;
+  for (const r of rows) { const u = usd(st, r); if (u != null) { g += u; f += fee(st, r); n++; } }
+  return {gross: g, fees: f, priced: n, net: g - f, after: g - Math.max(g, 0) * M.tax_rate - f};
+}
+function exitIndex(st, a, b, c) { return (a * st.targets.length + b) * st.times.length + c; }
+function resetStrategy() {
+  const st = S[state.s];
+  state.vals = Object.fromEntries(st.rules.map(r => [r.key, r.value]));
+  state.exit = st.live;
+}
+function inRange() { return ROWS.filter(r => r.s === state.s && r.d >= state.from && r.d <= state.to); }
+
+function drawControls() {
+  const st = S[state.s];
+  $("tabs").innerHTML = S.map((s, i) => `<button data-i="${i}" aria-pressed="${i === state.s}">${esc(s.name)}</button>`).join("");
+  $("rules").innerHTML = st.rules.length ? st.rules.map(r => `<div class="rule"><label for="r_${esc(r.key)}"><span>${esc(r.label)}</span><b id="v_${esc(r.key)}"></b></label>
+    <input type="range" id="r_${esc(r.key)}" data-key="${esc(r.key)}" min="${r.min}" max="${r.max}" step="${r.step}" value="${state.vals[r.key]}">
+    <div class="live">${esc(r.col)} ${esc(r.op)} this value. Configured: ${num(r.value)}${esc(r.unit)}. Signals with no value ${r.missing === "pass" ? "pass" : "are stopped"}.</div></div>`).join("")
+    : `<div class="note">This strategy has no rules in the configuration.</div>`;
+  const a = Math.floor(state.exit / (st.targets.length * st.times.length)), b = Math.floor(state.exit / st.times.length) % st.targets.length, c = state.exit % st.times.length;
+  const opt = (list, sel, f) => list.map((v, i) => `<option value="${i}"${i === sel ? " selected" : ""}>${esc(f(v))}</option>`).join("");
+  $("exits").innerHTML = `<div><label for="xs">Stop</label><select id="xs">${opt(st.stops, a, v => v == null ? "none" : v + "% against")}</select></div>
+    <div><label for="xt">Target</label><select id="xt">${opt(st.targets, b, v => v == null ? "none" : v + "% in favour")}</select></div>
+    <div><label for="xe">Close at</label><select id="xe">${opt(st.times, c, v => v)}</select></div>`;
+  const outs = [...new Set(ROWS.filter(r => r.s === state.s).map(r => r.o))].sort();
+  $("fo").innerHTML = `<option value="">Any outcome</option>` + outs.map(o => `<option value="${esc(o)}"${o === state.fo ? " selected" : ""}>${esc(label(st, o))}</option>`).join("");
+  $("from").innerHTML = DAYS.map(d => `<option${d === state.from ? " selected" : ""}>${d}</option>`).join("");
+  $("to").innerHTML = DAYS.map(d => `<option${d === state.to ? " selected" : ""}>${d}</option>`).join("");
+}
+
+function draw() {
+  const st = S[state.s], rows = inRange();
+  for (const r of st.rules) { const el = $("v_" + r.key); if (el) el.textContent = num(state.vals[r.key]) + r.unit; }
+  for (const r of rows) r._w = whatIf(st, r);
+  const logged = rows.filter(r => r.o === "taken"), wtaken = rows.filter(r => r._w === "taken");
+  const tl = total(st, logged), tw = total(st, wtaken);
+  const real = logged.filter(r => r.real != null), realSum = real.reduce((a, r) => a + r.real, 0);
+  const tile = (k, n, h, c) => `<div class="tile"><div class="k">${k}</div><div class="n ${c || ""}">${n}</div><div class="h">${h}</div></div>`;
+  $("tiles").innerHTML = tile("Signals", rows.length, state.from === state.to ? state.from : state.from + " to " + state.to)
+    + tile("Taken, as logged", logged.length, tl.priced + " with a modelled result")
+    + tile("Taken, what-if", wtaken.length, (wtaken.length - logged.length >= 0 ? "+" : "") + (wtaken.length - logged.length) + " against as logged")
+    + tile("After-tax, as logged", money(tl.after), `gross ${money(tl.gross)}, fees ${money(tl.fees)}`, cls(tl.after))
+    + tile("After-tax, what-if", money(tw.after), `gross ${money(tw.gross)}, fees ${money(tw.fees)}`, cls(tw.after))
+    + (M.has_trades ? tile("Real result", real.length ? money(realSum) : "–", real.length + " of " + logged.length + " taken signals matched", real.length ? cls(realSum) : "") : "");
+  // funnel
+  const keys = [...st.rules.map(r => r.key)];
+  for (const o of [...new Set(rows.flatMap(r => [r.o, r._w]))].sort()) if (o !== "taken" && !keys.includes(o)) keys.push(o);
+  keys.push("taken");
+  $("funnel").innerHTML = `<thead><tr><th>Outcome</th><th class="r">As logged</th><th class="r">What-if</th><th class="r">Modelled result if taken (what-if rows)</th></tr></thead><tbody>
+    <tr><td>All signals</td><td class="r">${rows.length}</td><td class="r">${rows.length}</td><td class="r"></td></tr>` + keys.map(k => {
+      const w = rows.filter(r => r._w === k), t = total(st, w);
+      return `<tr><td><span class="chip ${k === "taken" ? "taken" : ""}">${esc(label(st, k))}</span></td><td class="r">${rows.filter(r => r.o === k).length}</td><td class="r">${w.length}</td>
+        <td class="r ${cls(t.net)}">${t.priced ? money(t.net) : "–"}</td></tr>`; }).join("") + "</tbody>";
+  drawChart(st, rows);
+  drawSignals(st, rows);
+  $("foot").textContent = `One modelled position is ${money(st.notional)} per signal, entered at the signal price. Stop is checked before target inside a minute. After-tax = gross, less ${Math.round(M.tax_rate * 100)}% of a gain, less fees. This is a model, not an account statement.`;
+}
+
+function drawChart(st, rows) {
+  const days = DAYS.filter(d => d >= state.from && d <= state.to);
+  const net = set => days.map(d => { const t = total(st, set.filter(r => r.d === d)); return t.net; });
+  const a = net(rows.filter(r => r.o === "taken")), b = net(rows.filter(r => r._w === "taken"));
+  const cum = v => { let s = 0; return v.map(x => s += x); };
+  const ca = cum(a), cb = cum(b);
+  $("daytable").innerHTML = `<thead><tr><th>Session</th><th class="r">As logged</th><th class="r">Running</th><th class="r">What-if</th><th class="r">Running</th></tr></thead><tbody>`
+    + days.map((d, i) => `<tr><td>${d}</td><td class="r ${cls(a[i])}">${money(a[i])}</td><td class="r">${money(ca[i])}</td><td class="r ${cls(b[i])}">${money(b[i])}</td><td class="r">${money(cb[i])}</td></tr>`).join("") + "</tbody>";
+  const W = 720, H = 240, L = 56, R = 70, T = 12, B = 26;
+  const lo = Math.min(0, ...ca, ...cb), hi = Math.max(0, ...ca, ...cb), span = hi - lo || 1;
+  const x = i => days.length === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / (days.length - 1);
+  const y = v => T + (hi - v) / span * (H - T - B);
+  const path = c => c.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
+  const ticks = [lo, lo + span / 2, hi];
+  const last = days.length - 1, gap = Math.abs(y(ca[last]) - y(cb[last])) < 12 ? (ca[last] >= cb[last] ? -7 : 7) : 0;
+  const svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Running modelled result by session, as logged and what-if">
+    ${ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${money(t)}</text>`).join("")}
+    <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>
+    <text x="${L}" y="${H - 6}" font-size="11" fill="var(--muted)">${days[0]}</text><text x="${W - R}" y="${H - 6}" font-size="11" fill="var(--muted)" text-anchor="end">${days[last]}</text>
+    <path d="${path(ca)}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round"/><path d="${path(cb)}" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round"/>
+    ${days.length === 1 ? `<circle cx="${x(0)}" cy="${y(ca[0])}" r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><circle cx="${x(0)}" cy="${y(cb[0])}" r="4" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"/>` : ""}
+    <text x="${x(last) + 6}" y="${y(ca[last]) + 4 + gap}" font-size="11" fill="var(--ink2)">${money(ca[last])}</text><text x="${x(last) + 6}" y="${y(cb[last]) + 4 - gap}" font-size="11" fill="var(--ink2)">${money(cb[last])}</text>
+    <line id="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" visibility="hidden"/><rect id="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  const box = $("chart"), tip = $("tip");
+  box.querySelector("svg")?.remove();
+  box.insertAdjacentHTML("beforeend", svg);
+  const el = box.querySelector("svg"), cross = el.querySelector("#cross");
+  const move = ev => {
+    const r = el.getBoundingClientRect(), px = (ev.clientX - r.left) / r.width * W;
+    const i = Math.max(0, Math.min(last, Math.round(days.length === 1 ? 0 : (px - L) / (W - L - R) * last)));
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${days[i]}</b><br><span class="key" style="background:var(--s1)"></span>As logged ${money(ca[i])} (${money(a[i])} that day)<br><span class="key" style="background:var(--s2)"></span>What-if ${money(cb[i])} (${money(b[i])} that day)`;
+    tip.style.display = "block";
+    const left = x(i) / W * r.width;
+    tip.style.left = Math.min(left + 12, r.width - 230) + "px"; tip.style.top = "8px";
+  };
+  el.querySelector("#hit").addEventListener("pointermove", move);
+  el.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+}
+
+function drawSignals(st, rows) {
+  const cols = st.columns.filter(c => c !== "price");
+  const q = state.q.toLowerCase();
+  let list = rows.filter(r => (!state.fo || r.o === state.fo) && (!q || r.sym.toLowerCase().includes(q) || (r.det || "").toLowerCase().includes(q)));
+  const [key, dir] = state.sort;
+  const val = r => key === "d" ? r.d + r.t : key === "sym" ? r.sym : key === "o" ? r.o : key === "w" ? r._w : key === "px" ? (r.px ?? -Infinity)
+    : key === "usd" ? (usd(st, r) ?? -Infinity) : key === "real" ? (r.real ?? -Infinity) : (measure(r, key) ?? -Infinity);
+  list.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+  const shown = list.slice(0, 500);
+  const th = (k, t, r) => `<th data-sort="${esc(k)}" tabindex="0"${r ? ' class="r"' : ""}>${esc(t)}${state.sort[0] === k ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`;
+  $("signals").innerHTML = `<thead><tr>${th("d", "Time")}${th("sym", "Symbol")}${th("px", "Price", 1)}${cols.map(c => th(c, c, 1)).join("")}${th("o", "Outcome")}${th("w", "What-if")}${th("usd", "Modelled", 1)}${M.has_trades ? th("real", "Real", 1) : ""}<th>Detail</th></tr></thead><tbody>`
+    + shown.map(r => { const u = usd(st, r), net = u == null ? null : u - fee(st, r);
+      return `<tr><td>${r.d} ${r.t}</td><td>${esc(r.sym)}</td><td class="r">${r.px == null ? "" : num(r.px)}</td>${cols.map(c => `<td class="r">${num(measure(r, c))}</td>`).join("")}
+        <td><span class="chip ${r.o === "taken" ? "taken" : ""}">${esc(label(st, r.o))}</span></td><td>${r._w === r.o ? "" : `<span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span>`}</td>
+        <td class="r ${cls(net)}">${money(net)}</td>${M.has_trades ? `<td class="r ${cls(r.real)}">${r.real == null ? "" : money(r.real)}</td>` : ""}<td>${esc(r.det || "")}</td></tr>`; }).join("") + "</tbody>";
+  $("count").textContent = list.length > 500 ? `showing 500 of ${list.length}` : `${list.length} signal${list.length === 1 ? "" : "s"}`;
+}
+
+function setRange(n) { state.to = DAYS[DAYS.length - 1]; state.from = DAYS[Math.max(0, DAYS.length - n)]; drawControls(); draw(); }
+document.addEventListener("click", ev => {
+  const t = ev.target;
+  if (t.closest("#tabs button")) { state.s = +t.dataset.i; state.fo = ""; resetStrategy(); drawControls(); draw(); }
+  else if (t.id === "latest") setRange(1); else if (t.id === "last5") setRange(5); else if (t.id === "all") setRange(DAYS.length);
+  else if (t.id === "reset") { resetStrategy(); drawControls(); draw(); }
+  else if (t.dataset && t.dataset.sort) { state.sort = [t.dataset.sort, state.sort[0] === t.dataset.sort ? -state.sort[1] : 1]; draw(); }
+});
+document.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target.dataset && ev.target.dataset.sort) ev.target.click(); });
+document.addEventListener("input", ev => {
+  const t = ev.target, st = S[state.s];
+  if (t.dataset.key) { state.vals[t.dataset.key] = +t.value; draw(); }
+  else if (t.id === "q") { state.q = t.value; draw(); }
+});
+document.addEventListener("change", ev => {
+  const t = ev.target, st = S[state.s];
+  if (t.id === "from") { state.from = t.value; if (state.to < state.from) state.to = state.from; drawControls(); draw(); }
+  else if (t.id === "to") { state.to = t.value; if (state.from > state.to) state.from = state.to; drawControls(); draw(); }
+  else if (t.id === "fo") { state.fo = t.value; draw(); }
+  else if (["xs", "xt", "xe"].includes(t.id)) { state.exit = exitIndex(st, +$("xs").value, +$("xt").value, +$("xe").value); draw(); }
+});
+$("title").textContent = M.title;
+$("sub").textContent = `Built ${M.generated} (${M.timezone}). ${DAYS.length} session${DAYS.length === 1 ? "" : "s"}, ${ROWS.length} signals. ` + (M.has_bars ? `${M.modelled_sessions.length} session(s) with minute bars.` : "No minute bars: nothing is modelled.");
+if (DAYS.length) { state.from = DAYS[0]; resetStrategy(); drawControls(); draw(); } else { $("tiles").innerHTML = "<div class='note'>No signals were found for the configured strategies.</div>"; }
+</script>
+</body>
+</html>

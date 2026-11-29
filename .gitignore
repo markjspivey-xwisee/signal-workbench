@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+# built pages and anything that could hold real data
+workbench.html
+/private/
+*.local.toml
+/examples/

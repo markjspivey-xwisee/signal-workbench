@@ -1,0 +1,175 @@
+"""A synthetic example project. Every price, symbol and result is made up by a seeded random walk."""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import random
+from pathlib import Path
+
+CONFIG = '''# Synthetic example. Every number in the CSV files beside this one is made up.
+[workbench]
+title = "Sample workbench (synthetic data)"
+timezone = "America/New_York"
+notional = 1000          # modelled position per signal, in dollars
+tax_rate = 0.30          # share of a gain set aside in the after-tax test
+
+[costs]
+fee_column = "fee_pct"          # per-signal cost as a percentage of the position (borrow, commission...)
+spread_column = "spread_pct"    # quoted spread as a percentage of the price, charged once per signal
+default_fee_pct = 0.2           # used where a signal carries no figure
+default_spread_pct = 0.3
+
+[sources.signals]
+path = "signals.csv"
+[sources.bars]
+path = "bars"                   # one file per session: bars/YYYY-MM-DD.csv
+[sources.trades]
+path = "trades.csv"
+
+[[strategy]]
+name = "Gap fade"
+side = "short"
+  [strategy.exit]
+  stop_pct = 20
+  time = "15:55"
+  [strategy.exit_grid]
+  stops = [10, 20, 40]
+  targets = [10, 20, 30]
+  times = ["11:00", "13:00", "15:55"]
+  [[strategy.rule]]
+  key = "price_floor"
+  label = "Minimum price"
+  column = "price"
+  op = ">="
+  value = 2.0
+  min = 0.5
+  max = 10
+  step = 0.25
+  unit = "$"
+  [[strategy.rule]]
+  key = "spread"
+  label = "Maximum spread"
+  column = "spread_pct"
+  op = "<="
+  value = 1.0
+  min = 0.1
+  max = 4
+  step = 0.1
+  unit = "%"
+  [[strategy.rule]]
+  key = "fee_cap"
+  label = "Maximum borrow fee"
+  column = "fee_pct"
+  op = "<="
+  value = 1.5
+  min = 0
+  max = 6
+  step = 0.1
+  unit = "%"
+
+[[strategy]]
+name = "Breakout"
+side = "long"
+  [strategy.exit]
+  stop_pct = 5
+  target_pct = 10
+  time = "15:55"
+  [strategy.exit_grid]
+  stops = [3, 5, 8]
+  targets = [5, 10, 20]
+  times = ["12:00", "15:55"]
+  [[strategy.rule]]
+  key = "relative_volume"
+  label = "Minimum relative volume"
+  column = "rvol"
+  op = ">="
+  value = 3.0
+  min = 1
+  max = 10
+  step = 0.5
+  unit = "x"
+  [[strategy.rule]]
+  key = "spread"
+  label = "Maximum spread"
+  column = "spread_pct"
+  op = "<="
+  value = 0.8
+  min = 0.1
+  max = 4
+  step = 0.1
+  unit = "%"
+'''
+
+RULES = {"Gap fade": (("price_floor", "price", ">=", 2.0), ("spread", "spread_pct", "<=", 1.0), ("fee_cap", "fee_pct", "<=", 1.5)),
+         "Breakout": (("relative_volume", "rvol", ">=", 3.0), ("spread", "spread_pct", "<=", 0.8))}
+OTHER = ("no_shares", "unfilled", "risk_hold")
+
+
+def _symbols(rnd, n):
+    out = set()
+    while len(out) < n:
+        out.add("Z" + "".join(rnd.choice("ABCDEFGHJKLMNPQRSTUVWXY") for _ in range(3)))     # made-up tickers
+    return sorted(out)
+
+
+def _walk(rnd, start, drift, vol):
+    price, bars = start, []
+    for minute in range(9 * 60 + 30, 16 * 60):
+        o = price
+        price = max(0.05, price * (1 + drift + rnd.gauss(0, vol)))
+        h, l = max(o, price) * (1 + abs(rnd.gauss(0, vol / 2))), min(o, price) * (1 - abs(rnd.gauss(0, vol / 2)))
+        bars.append((minute, round(o, 4), round(h, 4), round(l, 4), round(price, 4), int(rnd.lognormvariate(9, 1))))
+    return bars
+
+
+def write(folder, seed=7, sessions=20):
+    folder = Path(folder)
+    (folder / "bars").mkdir(parents=True, exist_ok=True)
+    rnd = random.Random(seed)
+    (folder / "workbench.toml").write_text(CONFIG, encoding="utf-8")
+    day, days = dt.date(2030, 1, 7), []
+    while len(days) < sessions:
+        if day.weekday() < 5:
+            days.append(day)
+        day += dt.timedelta(days=1)
+    signals, trades, n = [], [], 0
+    for day in days:
+        book = {}
+        for sym in _symbols(rnd, rnd.randint(8, 14)):
+            strategy = "Gap fade" if rnd.random() < 0.6 else "Breakout"
+            start = round(rnd.lognormvariate(1.2, 0.8) + 0.4, 2)
+            drift = (-0.00035 if strategy == "Gap fade" else 0.0002) + rnd.gauss(0, 0.0004)
+            book[sym] = _walk(rnd, start, drift, rnd.uniform(0.003, 0.012))
+            for _ in range(rnd.randint(1, 2)):
+                i = rnd.randrange(0, 300)
+                minute, price = book[sym][i][0], book[sym][i][4]
+                v = dict(price=price, spread_pct=round(rnd.lognormvariate(-0.5, 0.7), 2), fee_pct=round(rnd.lognormvariate(-0.6, 1.0), 2),
+                         rvol=round(rnd.lognormvariate(1.2, 0.5), 1), gap_pct=round(rnd.uniform(5, 120), 1))
+                if rnd.random() < 0.08:
+                    del v["fee_pct"]
+                outcome = next((key for key, col, op, lim in RULES[strategy] if col in v and not (v[col] >= lim if op == ">=" else v[col] <= lim)), None)
+                if outcome is None:
+                    outcome = "taken" if rnd.random() < 0.75 else rnd.choice(OTHER)
+                n += 1
+                sid = f"s{n:04d}"
+                stamp = dt.datetime.combine(day, dt.time(minute // 60, minute % 60))
+                signals.append(dict(id=sid, time=stamp.isoformat(timespec="seconds"), strategy=strategy, symbol=sym, price=price, outcome=outcome,
+                                    detail="" if outcome in ("taken", *[r[0] for r in RULES[strategy]]) else "synthetic reason outside the rules",
+                                    spread_pct=v["spread_pct"], fee_pct=v.get("fee_pct", ""), rvol=v["rvol"], gap_pct=v["gap_pct"]))
+                if outcome == "taken":
+                    qty = max(1, int(1000 / price))
+                    entry = round(price * (1 + rnd.gauss(0, 0.002)), 4)
+                    exit_px = round(book[sym][min(len(book[sym]) - 1, i + rnd.randint(30, 200))][4], 4)
+                    trades.append(dict(signal_id=sid, quantity=qty, entry_price=entry, exit_price=exit_px, fees=round(qty * 0.005 + 1, 2)))
+        with open(folder / "bars" / f"{day.isoformat()}.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(("symbol", "time", "open", "high", "low", "close", "volume"))
+            for sym, bars in book.items():
+                for minute, o, h, l, c, vol in bars:
+                    w.writerow((sym, f"{day.isoformat()}T{minute // 60:02d}:{minute % 60:02d}:00", o, h, l, c, vol))
+    for name, rows in (("signals.csv", signals), ("trades.csv", trades)):
+        with open(folder / name, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+    return folder

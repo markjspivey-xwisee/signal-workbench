@@ -1,0 +1,106 @@
+"""Turn the sources into the one JSON document the page reads, and write the page."""
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import json
+from importlib import resources
+from pathlib import Path
+
+from . import __version__
+from .config import Config, clock
+from .model import grid_returns
+from .sources import make
+
+MARKER = "/*__WORKBENCH_DATA__*/null"
+
+
+def collect(config: Config, log=lambda message: None):
+    signals = list(make("signals", config.signals, config).signals())
+    bars_source = make("bars", config.bars, config)
+    trades_source = make("trades", config.trades, config)
+    index = {s.name: i for i, s in enumerate(config.strategies)}
+    unknown = collections.Counter(s.strategy for s in signals if s.strategy not in index)
+    for name, n in sorted(unknown.items()):
+        log(f"skipped {n} signal(s) for strategy {name!r}: it has no [[strategy]] in the configuration")
+    signals = [s for s in signals if s.strategy in index]
+    ids = collections.Counter(s.id for s in signals)
+    duplicate = [i for i, n in ids.items() if n > 1]
+    if duplicate:
+        raise ValueError(f"signal ids must be unique; repeated: {', '.join(sorted(duplicate)[:5])}")
+
+    by_day = collections.defaultdict(list)
+    for s in signals:
+        day, minute = config.session(s.time)
+        by_day[day].append((minute, s))
+    real = {}
+    side_of = {s.id: (s.side or config.strategies[index[s.strategy]].side) for s in signals}
+    if trades_source is not None:
+        for t in trades_source.trades():
+            if t.signal_id not in side_of:
+                continue
+            pnl = t.pnl
+            if pnl is None and None not in (t.quantity, t.entry_price, t.exit_price):
+                move = t.exit_price - t.entry_price
+                pnl = (-move if side_of[t.signal_id] == "short" else move) * abs(t.quantity) - t.fees
+            if pnl is not None:
+                real[t.signal_id] = round(real.get(t.signal_id, 0.0) + pnl, 2)
+
+    rows, columns, modelled_days = [], collections.defaultdict(set), set()
+    for day in sorted(by_day):
+        items = sorted(by_day[day], key=lambda x: (x[0], x[1].id))
+        bars = bars_source.bars(day, {s.symbol for _m, s in items}) if bars_source is not None else {}
+        for minute, s in items:
+            st = config.strategies[index[s.strategy]]
+            side = s.side or st.side
+            row = dict(id=s.id, d=day, t=clock(minute), m=minute, s=index[s.strategy], sym=s.symbol, o=s.outcome, side=side)
+            if s.price is not None:
+                row["px"] = s.price
+            if s.detail:
+                row["det"] = s.detail
+            if s.measures:
+                row["v"] = s.measures
+                columns[st.name].update(s.measures)
+            after = [(b[0], b[2], b[3], b[4]) for b in bars.get(s.symbol, ()) if b[0] > minute]
+            if s.price and after:
+                gx = grid_returns(side, s.price, after, st.stops, st.targets, [t - 1 for t in st.times])
+                if any(v is not None for v in gx):
+                    row["gx"] = gx
+                    modelled_days.add(day)
+            if s.id in real:
+                row["real"] = real[s.id]
+            rows.append(row)
+    log(f"{len(rows)} signals over {len(by_day)} session(s); {sum(1 for r in rows if 'gx' in r)} with a modelled result; {len(real)} with a real result")
+
+    strategies = []
+    for st in config.strategies:
+        mine = [r for r in rows if config.strategies[r["s"]] is st]
+        for rule in st.rules:
+            if mine and rule.column != "price" and rule.column not in columns[st.name]:
+                log(f"strategy {st.name!r}: rule {rule.key!r} tests column {rule.column!r}, which no signal carries")
+        strategies.append(dict(
+            name=st.name, side=st.side, notional=st.notional, live=st.live_index, stops=list(st.stops), targets=list(st.targets),
+            times=[clock(t) for t in st.times], fee=st.default_fee_pct, spread=st.default_spread_pct,
+            rules=[dict(key=r.key, label=r.label, col=r.column, op=r.op, value=r.value, min=r.min, max=r.max, step=r.step, missing=r.missing, unit=r.unit) for r in st.rules],
+            columns=sorted(columns[st.name])))
+    meta = dict(title=config.title, generated=dt.datetime.now(config.timezone).isoformat(timespec="seconds"), timezone=str(config.timezone),
+                tax_rate=config.tax_rate, fee_column=config.fee_column, spread_column=config.spread_column, sessions=sorted(by_day),
+                modelled_sessions=sorted(modelled_days), has_bars=bars_source is not None, has_trades=trades_source is not None, version=__version__)
+    return dict(meta=meta, strategies=strategies, rows=rows)
+
+
+def render(data) -> str:
+    template = resources.files("signal_workbench").joinpath("template.html").read_text(encoding="utf-8")
+    if template.count(MARKER) != 1:
+        raise RuntimeError("the page template is damaged: the data marker must appear exactly once")
+    payload = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("</", "<\\/")
+    title = str(data["meta"]["title"]).replace("&", "&amp;").replace("<", "&lt;")
+    return template.replace(MARKER, payload).replace("{{TITLE}}", title)
+
+
+def build(config: Config, out, log=lambda message: None):
+    data = collect(config, log)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render(data), encoding="utf-8")
+    return data

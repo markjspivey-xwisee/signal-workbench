@@ -1,0 +1,196 @@
+"""Where the data comes from. Three small interfaces and a CSV implementation of each.
+
+To read your own logs, broker export or data vendor, write a class with the same methods and name it in the
+configuration as "your_module:YourClass". See docs/adapters.md.
+
+    signals   -> signals()          an iterable of Signal
+    bars      -> bars(date, symbols) {symbol: [(minute, open, high, low, close, volume), ...]} in time order
+    trades    -> trades()           an iterable of Trade
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import gzip
+import importlib
+import io
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Config, ConfigError, Source
+
+SIGNAL_COLUMNS = ("id", "time", "strategy", "symbol", "side", "price", "outcome", "detail")
+
+
+class DataError(ValueError):
+    """A problem in a data file, with the file and row where it was found."""
+
+
+@dataclass
+class Signal:
+    id: str
+    time: dt.datetime                 # timezone-aware
+    strategy: str
+    symbol: str
+    outcome: str                      # "taken", a rule key from the configuration, or any other label
+    price: float | None = None
+    side: str | None = None           # None = the strategy's side
+    detail: str = ""
+    measures: dict = field(default_factory=dict)    # numeric columns: what was known when the signal fired
+
+
+@dataclass
+class Trade:
+    """What really happened to a taken signal. Give `pnl`, or the prices and quantity to compute it from."""
+    signal_id: str
+    pnl: float | None = None
+    quantity: float | None = None
+    entry_price: float | None = None
+    exit_price: float | None = None
+    fees: float = 0.0
+
+
+def open_text(path):
+    path = Path(path)
+    if path.suffix == ".gz":
+        return io.TextIOWrapper(gzip.open(path, "rb"), encoding="utf-8-sig", newline="")
+    return open(path, encoding="utf-8-sig", newline="")
+
+
+def parse_time(text, tz, where):
+    """ISO 8601, or an epoch in seconds / milliseconds / microseconds / nanoseconds. A time without a zone is read in
+    the configured time zone."""
+    text = text.strip()
+    try:
+        if text.lstrip("-").isdigit():
+            n = int(text)
+            for scale in (1, 1_000, 1_000_000, 1_000_000_000):
+                if abs(n) < 100_000_000_000 * scale:
+                    return dt.datetime.fromtimestamp(n / scale, dt.timezone.utc)
+        stamp = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
+        raise DataError(f"{where}: cannot read the time {text!r}; use ISO 8601 like 2026-01-05T09:31:00-05:00") from None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=tz)
+
+
+def _float(text):
+    if text is None:
+        return None
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if value == value and value not in (float("inf"), float("-inf")) else None
+
+
+class CsvSignals:
+    """One row per signal. Required columns: time, strategy, symbol, outcome. Optional: id, side, price, detail.
+    Every other column that holds numbers becomes a measure a rule can test."""
+
+    def __init__(self, path, config: Config, **_options):
+        self.path, self.config = Path(path), config
+
+    def signals(self):
+        with open_text(self.path) as fh:
+            reader = csv.DictReader(fh)
+            missing = [c for c in ("time", "strategy", "symbol", "outcome") if c not in (reader.fieldnames or ())]
+            if missing:
+                raise DataError(f"{self.path}: missing column(s) {', '.join(missing)}")
+            extra = [c for c in reader.fieldnames if c not in SIGNAL_COLUMNS]
+            for n, row in enumerate(reader, start=2):
+                where = f"{self.path} row {n}"
+                if not (row.get("symbol") or "").strip() or not (row.get("strategy") or "").strip():
+                    raise DataError(f"{where}: symbol and strategy cannot be empty")
+                side = (row.get("side") or "").strip().lower() or None
+                if side not in (None, "short", "long"):
+                    raise DataError(f"{where}: side must be short or long, got {side!r}")
+                measures = {c: v for c in extra if (v := _float(row.get(c))) is not None}
+                yield Signal(id=(row.get("id") or "").strip() or f"row{n}", time=parse_time(row["time"], self.config.timezone, where),
+                             strategy=row["strategy"].strip(), symbol=row["symbol"].strip(), outcome=(row.get("outcome") or "").strip() or "unclassified",
+                             price=_float(row.get("price")), side=side, detail=(row.get("detail") or "").strip(), measures=measures)
+
+
+class CsvBars:
+    """Minute bars. Columns: symbol, time (the START of the minute), open, high, low, close, volume.
+    `path` is one file, or a folder holding one file per session date named YYYY-MM-DD.csv or .csv.gz."""
+
+    def __init__(self, path, config: Config, **_options):
+        self.path, self.config = Path(path), config
+        self._single = None
+
+    def _read(self, path, want_date=None, symbols=None):
+        out = {}
+        with open_text(path) as fh:
+            reader = csv.DictReader(fh)
+            missing = [c for c in ("symbol", "time", "high", "low", "close") if c not in (reader.fieldnames or ())]
+            if missing:
+                raise DataError(f"{path}: missing column(s) {', '.join(missing)}")
+            for n, row in enumerate(reader, start=2):
+                sym = row["symbol"].strip()
+                if symbols is not None and sym not in symbols:
+                    continue
+                day, minute = self.config.session(parse_time(row["time"], self.config.timezone, f"{path} row {n}"))
+                if want_date is not None and day != want_date:
+                    continue
+                h, l, c = _float(row["high"]), _float(row["low"]), _float(row["close"])
+                if h is None or l is None or c is None:
+                    raise DataError(f"{path} row {n}: high, low and close must be numbers")
+                o = _float(row.get("open"))
+                out.setdefault((day, sym), []).append((minute, c if o is None else o, h, l, c, _float(row.get("volume")) or 0.0))
+        for rows in out.values():
+            rows.sort()
+        return out
+
+    def bars(self, date, symbols):
+        symbols = set(symbols)
+        if self.path.is_dir():
+            for name in (f"{date}.csv", f"{date}.csv.gz"):
+                if (self.path / name).exists():
+                    found = self._read(self.path / name, date, symbols)
+                    return {s: found.get((date, s), []) for s in symbols}
+            return {s: [] for s in symbols}
+        if self._single is None:
+            self._single = self._read(self.path)
+        return {s: self._single.get((date, s), []) for s in symbols}
+
+
+class CsvTrades:
+    """Real results, one row per taken signal. Columns: signal_id and either pnl, or quantity + entry_price +
+    exit_price. Optional: fees."""
+
+    def __init__(self, path, config: Config, **_options):
+        self.path, self.config = Path(path), config
+
+    def trades(self):
+        with open_text(self.path) as fh:
+            reader = csv.DictReader(fh)
+            if "signal_id" not in (reader.fieldnames or ()):
+                raise DataError(f"{self.path}: missing column signal_id")
+            for row in reader:
+                yield Trade(signal_id=(row["signal_id"] or "").strip(), pnl=_float(row.get("pnl")), quantity=_float(row.get("quantity")),
+                            entry_price=_float(row.get("entry_price")), exit_price=_float(row.get("exit_price")), fees=_float(row.get("fees")) or 0.0)
+
+
+BUILTIN = {"signals": {"csv": CsvSignals}, "bars": {"csv": CsvBars}, "trades": {"csv": CsvTrades}}
+
+
+def make(kind, source: Source | None, config: Config):
+    """Build the adapter a [sources.<kind>] table names: "csv", or "package.module:ClassName" for your own."""
+    if source is None:
+        return None
+    cls = BUILTIN[kind].get(source.adapter)
+    if cls is None:
+        if ":" not in source.adapter:
+            raise ConfigError(f"[sources.{kind}] adapter {source.adapter!r} is not built in; name your own as \"module:Class\"")
+        module, _, name = source.adapter.partition(":")
+        try:
+            cls = getattr(importlib.import_module(module), name)
+        except (ImportError, AttributeError) as exc:
+            raise ConfigError(f"[sources.{kind}] cannot load adapter {source.adapter!r}: {exc}") from None
+    path = None if source.path is None else config.resolve(source.path)
+    if cls in (CsvSignals, CsvBars, CsvTrades) and (path is None or not path.exists()):
+        raise ConfigError(f"[sources.{kind}] path {source.path!r} does not exist (looked in {config.base_dir})")
+    return cls(path, config, **source.options)

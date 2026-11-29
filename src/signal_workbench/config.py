@@ -1,0 +1,259 @@
+"""The workbench configuration: one TOML file that declares the sources, the strategies, their rules and exits.
+
+Nothing here knows about any broker, data vendor or trading framework.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+OPS = ("<=", ">=", "<", ">")
+SIDES = ("short", "long")
+
+
+class ConfigError(ValueError):
+    """A problem in the configuration file, worded for the person who wrote it."""
+
+
+def parse_clock(value, where):
+    try:
+        hour, minute = str(value).split(":")
+        hour, minute = int(hour), int(minute)
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError
+        return hour * 60 + minute
+    except ValueError:
+        raise ConfigError(f"{where}: expected a time like \"15:55\", got {value!r}") from None
+
+
+def clock(minute):
+    minute %= 1440
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One threshold a signal must pass. `column` names a numeric column of the signal table."""
+    key: str
+    label: str
+    column: str
+    op: str
+    value: float
+    min: float
+    max: float
+    step: float
+    missing: str = "pass"        # what a signal with no value in the column does: "pass" or "fail"
+    unit: str = ""
+
+    def passes(self, measure, value=None):
+        value = self.value if value is None else value
+        if measure is None:
+            return self.missing == "pass"
+        return {"<=": measure <= value, ">=": measure >= value, "<": measure < value, ">": measure > value}[self.op]
+
+
+@dataclass(frozen=True)
+class Exit:
+    """Percentages are distances from the entry price: `stop_pct` against the position, `target_pct` in its favour.
+    None means no stop / no target. `time` is the minute of the session day at which an open position is closed."""
+    stop_pct: float | None
+    target_pct: float | None
+    time: int
+
+
+@dataclass(frozen=True)
+class Strategy:
+    name: str
+    side: str
+    notional: float
+    exit: Exit
+    stops: tuple
+    targets: tuple
+    times: tuple
+    rules: tuple
+    default_fee_pct: float
+    default_spread_pct: float
+
+    @property
+    def live_index(self):
+        return ((self.stops.index(self.exit.stop_pct) * len(self.targets) + self.targets.index(self.exit.target_pct))
+                * len(self.times) + self.times.index(self.exit.time))
+
+    @property
+    def governed(self):
+        """Outcomes the rules explain. A signal stopped for one of these can be let through by moving a slider."""
+        return frozenset(r.key for r in self.rules)
+
+
+@dataclass(frozen=True)
+class Source:
+    adapter: str
+    path: str | None
+    options: dict
+
+
+@dataclass(frozen=True)
+class Config:
+    title: str
+    timezone: ZoneInfo
+    rollover: int | None          # minute of the day from which a timestamp belongs to the NEXT session date
+    notional: float
+    tax_rate: float
+    fee_column: str
+    spread_column: str
+    signals: Source
+    bars: Source | None
+    trades: Source | None
+    strategies: tuple
+    base_dir: Path = field(default_factory=Path.cwd)
+
+    def strategy(self, name):
+        for s in self.strategies:
+            if s.name == name:
+                return s
+        return None
+
+    def session(self, stamp: dt.datetime):
+        """(session date as YYYY-MM-DD, minute of that date). With a rollover, an evening timestamp belongs to the
+        next date and its minute is negative, so one session's minutes always sort in time order."""
+        local = stamp.astimezone(self.timezone)
+        minute = local.hour * 60 + local.minute
+        day = local.date()
+        if self.rollover is not None and minute >= self.rollover:
+            day += dt.timedelta(days=1)
+            minute -= 1440
+        return day.isoformat(), minute
+
+    def resolve(self, path):
+        p = Path(path)
+        return p if p.is_absolute() else self.base_dir / p
+
+
+def _number(table, key, where, default=None, optional=False):
+    value = table.get(key, default)
+    if value is None:
+        if optional:
+            return None
+        raise ConfigError(f"{where}: '{key}' is required")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where}: '{key}' must be a number, got {value!r}")
+    return float(value)
+
+
+def _source(table, name, required):
+    raw = table.get(name)
+    if raw is None:
+        if required:
+            raise ConfigError(f"[sources.{name}] is required")
+        return None
+    if isinstance(raw, str):
+        raw = {"path": raw}
+    options = {k: v for k, v in raw.items() if k not in ("adapter", "path")}
+    return Source(adapter=str(raw.get("adapter", "csv")), path=raw.get("path"), options=options)
+
+
+def _grid(values, live, where, reverse=False):
+    out = set()
+    for v in values or ():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise ConfigError(f"{where}: grid values must be positive numbers, got {v!r}")
+        out.add(float(v))
+    if live is not None:
+        out.add(live)
+    return sorted(out, reverse=reverse)
+
+
+def _strategy(raw, i, defaults):
+    where = f"[[strategy]] #{i + 1}"
+    name = raw.get("name")
+    if not name or not isinstance(name, str):
+        raise ConfigError(f"{where}: 'name' is required")
+    where = f"strategy {name!r}"
+    side = raw.get("side", "long")
+    if side not in SIDES:
+        raise ConfigError(f"{where}: 'side' must be \"short\" or \"long\", got {side!r}")
+    ex = raw.get("exit") or {}
+    stop, target = _number(ex, "stop_pct", where, optional=True), _number(ex, "target_pct", where, optional=True)
+    for label, v in (("stop_pct", stop), ("target_pct", target)):
+        if v is not None and v <= 0:
+            raise ConfigError(f"{where}: exit {label} must be above 0 (leave it out for none)")
+    if "time" not in ex:
+        raise ConfigError(f"{where}: [strategy.exit] needs a 'time', the latest a position is held, like \"15:55\"")
+    time_exit = parse_clock(ex["time"], f"{where} exit time")
+    grid = raw.get("exit_grid") or {}
+    stops = tuple(_grid(grid.get("stops"), stop, where) + [None])
+    targets = tuple([None] + _grid(grid.get("targets"), target, where))
+    times = tuple(sorted({time_exit, *(parse_clock(t, f"{where} exit_grid times") for t in grid.get("times") or ())}))
+    rules, seen = [], set()
+    for j, r in enumerate(raw.get("rule") or ()):
+        rw = f"{where}, rule #{j + 1}"
+        key = r.get("key")
+        if not key or key in seen or key == "taken":
+            raise ConfigError(f"{rw}: 'key' is required, must be unique in the strategy and cannot be \"taken\"")
+        seen.add(key)
+        if not r.get("column"):
+            raise ConfigError(f"{rw}: 'column' is required (a numeric column of the signal table)")
+        op = r.get("op", "<=")
+        if op not in OPS:
+            raise ConfigError(f"{rw}: 'op' must be one of {', '.join(OPS)}")
+        value = _number(r, "value", rw)
+        lo, hi = _number(r, "min", rw, default=min(0.0, value)), _number(r, "max", rw, default=max(value * 2, value + 1))
+        if not lo <= value <= hi:
+            raise ConfigError(f"{rw}: 'value' {value} must lie between min {lo} and max {hi}")
+        step = _number(r, "step", rw, default=(hi - lo) / 100 or 1)
+        if step <= 0:
+            raise ConfigError(f"{rw}: 'step' must be above 0")
+        missing = r.get("missing", "pass")
+        if missing not in ("pass", "fail"):
+            raise ConfigError(f"{rw}: 'missing' must be \"pass\" or \"fail\"")
+        rules.append(Rule(key=str(key), label=str(r.get("label", key)), column=str(r["column"]), op=op, value=value,
+                          min=lo, max=hi, step=step, missing=missing, unit=str(r.get("unit", ""))))
+    notional = _number(raw, "notional", where, default=defaults["notional"])
+    if notional <= 0:
+        raise ConfigError(f"{where}: 'notional' must be above 0")
+    costs = raw.get("costs") or {}
+    return Strategy(name=name, side=side, notional=notional, exit=Exit(stop, target, time_exit), stops=stops, targets=targets,
+                    times=times, rules=tuple(rules), default_fee_pct=_number(costs, "default_fee_pct", where, default=defaults["fee"]),
+                    default_spread_pct=_number(costs, "default_spread_pct", where, default=defaults["spread"]))
+
+
+def load(path) -> Config:
+    path = Path(path)
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc.strerror}") from None
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path} is not valid TOML: {exc}") from None
+    return parse(raw, path.resolve().parent)
+
+
+def parse(raw: dict, base_dir=None) -> Config:
+    wb = raw.get("workbench") or {}
+    try:
+        tz = ZoneInfo(str(wb.get("timezone", "UTC")))
+    except Exception:                                                     # noqa: BLE001  zoneinfo raises several types
+        raise ConfigError(f"[workbench] timezone {wb.get('timezone')!r} is not a known time zone name") from None
+    notional = _number(wb, "notional", "[workbench]", default=1000.0)
+    tax = _number(wb, "tax_rate", "[workbench]", default=0.0)
+    if notional <= 0 or not 0 <= tax < 1:
+        raise ConfigError("[workbench] notional must be above 0 and tax_rate between 0 and 1")
+    costs = raw.get("costs") or {}
+    defaults = dict(notional=notional, fee=_number(costs, "default_fee_pct", "[costs]", default=0.0),
+                    spread=_number(costs, "default_spread_pct", "[costs]", default=0.0))
+    sources = raw.get("sources") or {}
+    strategies = tuple(_strategy(s, i, defaults) for i, s in enumerate(raw.get("strategy") or ()))
+    if not strategies:
+        raise ConfigError("at least one [[strategy]] is required")
+    if len({s.name for s in strategies}) != len(strategies):
+        raise ConfigError("strategy names must be unique")
+    rollover = wb.get("session_rollover")
+    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz,
+                  rollover=None if rollover is None else parse_clock(rollover, "[workbench] session_rollover"),
+                  notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
+                  spread_column=str(costs.get("spread_column", "spread_pct")), signals=_source(sources, "signals", True),
+                  bars=_source(sources, "bars", False), trades=_source(sources, "trades", False), strategies=strategies,
+                  base_dir=Path(base_dir) if base_dir else Path.cwd())

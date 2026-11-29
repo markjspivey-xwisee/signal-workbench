@@ -1,0 +1,61 @@
+"""Modelled exits over minute bars, and the after-cost score.
+
+One rule, stated once: a position is entered at the signal's price. On each later minute the stop is checked before
+the target, so a minute that touched both counts as the stop. With neither, the position is closed at the last
+minute close before the time exit. Minute bars cannot say which came first inside a minute; this choice is the
+conservative one.
+"""
+from __future__ import annotations
+
+
+def grid_returns(side, entry, bars_after, stops, targets, ends):
+    """The return of one signal under every stop x target x time-exit combination, in that nesting order.
+
+    side         "short" or "long"
+    entry        entry price
+    bars_after   [(minute, high, low, close), ...] strictly after the signal's minute, in time order
+    stops        percentages against the position, None = no stop
+    targets      percentages in favour of the position, None = no target
+    ends         for each time exit, the last bar minute that still counts (the minute before the exit time)
+
+    Returns a flat list of returns in basis points (1 = 0.01%), None where no bar exists before that time exit.
+    """
+    if side not in ("short", "long"):
+        raise ValueError("side must be 'short' or 'long'")
+    if entry is None or entry <= 0:
+        return [None] * (len(stops) * len(targets) * len(ends))
+    short = side == "short"
+    stop_px = [None if s is None else entry * (1 + s / 100 if short else 1 - s / 100) for s in stops]
+    target_px = [None if t is None else entry * (1 - t / 100 if short else 1 + t / 100) for t in targets]
+    hit_s, hit_t = [None] * len(stops), [None] * len(targets)
+    for i, (_minute, high, low, _close) in enumerate(bars_after):
+        for a, px in enumerate(stop_px):
+            if px is not None and hit_s[a] is None and (high >= px if short else low <= px):
+                hit_s[a] = i
+        for a, px in enumerate(target_px):
+            if px is not None and hit_t[a] is None and (low <= px if short else high >= px):
+                hit_t[a] = i
+    counts = [sum(1 for b in bars_after if b[0] <= end) for end in ends]
+    sign = -1.0 if short else 1.0
+    out = []
+    for a in range(len(stops)):
+        for b in range(len(targets)):
+            for n in counts:
+                if not n:
+                    out.append(None)
+                    continue
+                si = hit_s[a] if hit_s[a] is not None and hit_s[a] < n else None
+                ti = hit_t[b] if hit_t[b] is not None and hit_t[b] < n else None
+                if si is not None and (ti is None or si <= ti):
+                    px = stop_px[a]
+                elif ti is not None:
+                    px = target_px[b]
+                else:
+                    px = bars_after[n - 1][3]
+                out.append(round(sign * (px - entry) / entry * 10000))
+    return out
+
+
+def after_tax(gross, fees, tax_rate):
+    """Gross result, less tax on a gain, less fees. A loss earns no tax credit here: the test is meant to be hard to pass."""
+    return gross - max(gross, 0.0) * tax_rate - fees

@@ -1,0 +1,64 @@
+# Writing an adapter
+
+An adapter is a plain Python class that turns your own logs, broker export or market data into one of the three
+tables. Name it in the configuration as `module:Class`; the module must be importable (on `PYTHONPATH`, or installed).
+
+```toml
+[sources.signals]
+adapter = "my_adapters:RunnerLogSignals"
+path = "logs"                 # optional; passed to the class, resolved beside the configuration file
+pattern = "run_*.log"         # any other key is passed as a keyword argument
+```
+
+The class is built as `Class(path, config, **options)`, where `path` is a `pathlib.Path` or `None` and `config` is
+the loaded configuration (use `config.timezone` and `config.session(timestamp)`).
+
+## signals
+
+```python
+from signal_workbench.sources import Signal
+
+class RunnerLogSignals:
+    def __init__(self, path, config, pattern="*.log"):
+        self.path, self.config, self.pattern = path, config, pattern
+
+    def signals(self):
+        for file in sorted(self.path.glob(self.pattern)):
+            for record in parse(file):                     # your parser
+                yield Signal(id=record.id, time=record.time,   # timezone-aware datetime
+                             strategy="Gap fade", symbol=record.symbol, outcome=record.outcome,
+                             price=record.price, measures={"spread_pct": record.spread, "fee_pct": record.fee})
+```
+
+## bars
+
+```python
+class VendorBars:
+    def __init__(self, path, config, **options): ...
+
+    def bars(self, date, symbols):
+        """date: 'YYYY-MM-DD' session date. Return {symbol: [(minute, open, high, low, close, volume), ...]}
+        in time order, where minute is the second value of config.session(bar_start_time)."""
+```
+
+It is called once per session with the symbols that have signals that day, so read only what is asked for.
+
+## trades
+
+```python
+from signal_workbench.sources import Trade
+
+class BrokerFills:
+    def __init__(self, path, config, **options): ...
+
+    def trades(self):
+        yield Trade(signal_id="s0001", pnl=12.34)
+        # or: Trade(signal_id=..., quantity=100, entry_price=5.10, exit_price=4.80, fees=1.25)
+```
+
+Matching fills to signals is the adapter's job: only it knows how your broker's records relate to your signals.
+
+## Keep private things private
+
+An adapter usually knows your file layout, account and strategy. Keep it in your own repository; nothing requires
+it to live here.
