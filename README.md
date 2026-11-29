@@ -33,7 +33,7 @@ is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
 - **Strategies as data files.** A strategy can live in a file of its own, as TOML or as JSON-LD. Drop a file in the
   folder and it is loaded: no code, no edit to the configuration.
 - **A knowledge graph.** `signal-workbench graph` writes the configuration and every signal as RDF (Turtle or
-  JSON-LD) against a small published vocabulary, so the same data can be queried with SPARQL or joined with other
+  JSON-LD) against a small vocabulary shipped with the package, so the same data can be queried with SPARQL or joined with other
   graphs. See [docs/graph.md](docs/graph.md).
 
 A signal whose logged price is far from what actually traded (a bad feed price) is flagged and left out of the model
