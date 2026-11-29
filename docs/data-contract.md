@@ -1,4 +1,4 @@
-# Data contract (version 0.1)
+# Data contract (version 0.2)
 
 Three tables and one configuration file. The built-in readers take CSV (plain or `.gz`); an adapter can produce the
 same tables from anything else.
@@ -26,6 +26,10 @@ One row per signal: each time your system decided something about a symbol.
 | `price` | no | the signal price. Without it the signal cannot be modelled |
 | `side` | no | `short` or `long`; defaults to the strategy's side |
 | `detail` | no | free text shown in the table |
+| `weight` | no | share of the strategy's notional this signal stands for; default 1. A ladder of four legs can carry 0.1, 0.2, 0.3, 0.4 |
+| `unmodelled` | no | a reason this signal could not have been traded at its price (say, a limit level never reached). It is shown and the signal is not modelled |
+| `locked` | no | `yes` when the signal was stopped for something no rule measures. No slider lets it through |
+| `if_cleared` | no | the outcome a what-if gives the signal once it passes every rule; default `taken`. Use it for sessions when the strategy was not trading yet (`paused`) |
 | anything else | no | a **measure**: a number known when the signal fired. Empty cells are allowed |
 
 Exactly one outcome per signal. If several rules would have stopped it, log the first one your system applied.
@@ -34,7 +38,11 @@ Exactly one outcome per signal. If several rules would have stopped it, log the 
 
 Minute bars for the symbols that have signals: `symbol, time, open, high, low, close, volume`. `open` and `volume`
 are optional. Either one file, or a folder with one file per session date named `YYYY-MM-DD.csv` (or `.csv.gz`).
-Only bars after a signal's minute are used.
+Only bars after a signal's minute are used to price it.
+
+**Price check.** A signal is not modelled when its price is under half, or over double, what traded in its own minute
+and the next minute with a bar. It is listed as "not modelled" with the reason. Change the factor with
+`[model] price_check`, or set it to 0 to switch the check off.
 
 ## trades (optional)
 
@@ -56,6 +64,10 @@ fee_column = "fee_pct"         # measure holding a per-signal cost, in percent o
 spread_column = "spread_pct"   # measure holding the quoted spread, in percent of the price
 default_fee_pct = 0.0          # used where a signal has no figure
 default_spread_pct = 0.0
+
+[model]
+price_check = 2.0              # see "Price check" above; 0 = off
+replay_step = 5                # minutes between the marks of the session replay
 
 [sources.signals]
 path = "signals.csv"           # adapter = "csv" is the default
@@ -89,9 +101,59 @@ side = "short"
   missing = "pass"             # what a signal with no value does: "pass" or "fail"
 ```
 
+### A rule with several conditions
+
+Give the rule `[[strategy.rule.condition]]` tables instead of a `column` of its own. Each condition is a threshold
+with its own slider. Conditions with the same `group` must all pass; the rule passes when any one group passes.
+This one reads "(relative volume and gap) or a small float":
+
+```toml
+  [[strategy.rule]]
+  key = "momentum"             # still the outcome label of the signals this rule stopped
+  label = "Momentum screen"
+    [[strategy.rule.condition]]
+    key = "rvol"
+    label = "Relative volume at least"
+    column = "rvol"
+    op = ">="
+    value = 3.0
+    min = 1
+    max = 10
+    [[strategy.rule.condition]]
+    key = "gap"
+    label = "and gap at least"
+    column = "gap_pct"
+    op = ">="
+    value = 20
+    min = 0
+    max = 120
+    [[strategy.rule.condition]]
+    key = "float"
+    label = "or float under"
+    column = "float_m"
+    op = "<"
+    value = 10
+    min = 1
+    max = 100
+    group = 2                  # default 1
+    missing = "fail"
+```
+
+A price range is the same thing with two conditions on `price` in one group.
+
+## What-if, exactly
+
+1. A signal that fails any rule at the slider values gets that rule's key, whatever it was logged as.
+2. Otherwise a signal logged as `taken` stays taken.
+3. Otherwise a signal whose logged outcome is a rule key, and that is not `locked`, becomes `if_cleared` (`taken`
+   unless you said otherwise).
+4. Every other signal keeps its logged outcome: a slider cannot conjure shares to borrow or fill an order.
+
 ## How a signal is scored
 
 - Entry at `price`. Stop checked before target on each later minute. Otherwise closed at the last minute close
   before the exit time.
-- Dollars = return x notional, less spread once, less the fee.
+- Dollars = return x notional x weight, less spread once, less the fee.
+- The session replay follows the exit as configured: at each mark an open position is valued at the last minute
+  close before the mark, and a closed one at its final result.
 - After-tax total = gross, less `tax_rate` of a positive gross, less fees.

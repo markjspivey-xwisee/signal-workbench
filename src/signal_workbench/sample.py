@@ -4,7 +4,10 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import random
+import tomllib
 from pathlib import Path
+
+from .config import parse
 
 CONFIG = '''# Synthetic example. Every number in the CSV files beside this one is made up.
 [workbench]
@@ -78,16 +81,43 @@ side = "long"
   stops = [3, 5, 8]
   targets = [5, 10, 20]
   times = ["12:00", "15:55"]
+  # A rule with several conditions. Conditions in the same group must all pass; the rule passes when any group
+  # passes. This one reads: (relative volume AND gap) OR a small float.
   [[strategy.rule]]
-  key = "relative_volume"
-  label = "Minimum relative volume"
-  column = "rvol"
-  op = ">="
-  value = 3.0
-  min = 1
-  max = 10
-  step = 0.5
-  unit = "x"
+  key = "momentum"
+  label = "Momentum screen"
+    [[strategy.rule.condition]]
+    key = "rvol"
+    label = "Relative volume at least"
+    column = "rvol"
+    op = ">="
+    value = 3.0
+    min = 1
+    max = 10
+    step = 0.5
+    unit = "x"
+    [[strategy.rule.condition]]
+    key = "gap"
+    label = "and gap at least"
+    column = "gap_pct"
+    op = ">="
+    value = 20
+    min = 0
+    max = 120
+    step = 5
+    unit = "%"
+    [[strategy.rule.condition]]
+    key = "float"
+    label = "or float under"
+    column = "float_m"
+    op = "<"
+    value = 10
+    min = 1
+    max = 100
+    step = 1
+    unit = "M"
+    group = 2
+    missing = "fail"
   [[strategy.rule]]
   key = "spread"
   label = "Maximum spread"
@@ -100,8 +130,6 @@ side = "long"
   unit = "%"
 '''
 
-RULES = {"Gap fade": (("price_floor", "price", ">=", 2.0), ("spread", "spread_pct", "<=", 1.0), ("fee_cap", "fee_pct", "<=", 1.5)),
-         "Breakout": (("relative_volume", "rvol", ">=", 3.0), ("spread", "spread_pct", "<=", 0.8))}
 OTHER = ("no_shares", "unfilled", "risk_hold")
 
 
@@ -126,6 +154,7 @@ def write(folder, seed=7, sessions=20):
     folder = Path(folder)
     (folder / "bars").mkdir(parents=True, exist_ok=True)
     rnd = random.Random(seed)
+    rules = {s.name: s.rules for s in parse(tomllib.loads(CONFIG)).strategies}     # the sample obeys its own configuration
     (folder / "workbench.toml").write_text(CONFIG, encoding="utf-8")
     day, days = dt.date(2030, 1, 7), []
     while len(days) < sessions:
@@ -144,18 +173,22 @@ def write(folder, seed=7, sessions=20):
                 i = rnd.randrange(0, 300)
                 minute, price = book[sym][i][0], book[sym][i][4]
                 v = dict(price=price, spread_pct=round(rnd.lognormvariate(-0.5, 0.7), 2), fee_pct=round(rnd.lognormvariate(-0.6, 1.0), 2),
-                         rvol=round(rnd.lognormvariate(1.2, 0.5), 1), gap_pct=round(rnd.uniform(5, 120), 1))
+                         rvol=round(rnd.lognormvariate(1.2, 0.5), 1), gap_pct=round(rnd.uniform(5, 120), 1), float_m=round(rnd.lognormvariate(3.2, 1.0), 1))
                 if rnd.random() < 0.08:
                     del v["fee_pct"]
-                outcome = next((key for key, col, op, lim in RULES[strategy] if col in v and not (v[col] >= lim if op == ">=" else v[col] <= lim)), None)
+                logged = price
+                if rnd.random() < 0.02:                     # a bad feed price: the page's price check leaves it unmodelled
+                    logged = v["price"] = round(price * 10, 4)
+                outcome = next((r.key for r in rules[strategy] if not r.passes(v.get)), None)
+                detail = "" if logged == price else "synthetic bad feed price"
                 if outcome is None:
                     outcome = "taken" if rnd.random() < 0.75 else rnd.choice(OTHER)
+                    detail = detail or ("" if outcome == "taken" else "synthetic reason outside the rules")
                 n += 1
                 sid = f"s{n:04d}"
                 stamp = dt.datetime.combine(day, dt.time(minute // 60, minute % 60))
-                signals.append(dict(id=sid, time=stamp.isoformat(timespec="seconds"), strategy=strategy, symbol=sym, price=price, outcome=outcome,
-                                    detail="" if outcome in ("taken", *[r[0] for r in RULES[strategy]]) else "synthetic reason outside the rules",
-                                    spread_pct=v["spread_pct"], fee_pct=v.get("fee_pct", ""), rvol=v["rvol"], gap_pct=v["gap_pct"]))
+                signals.append(dict(id=sid, time=stamp.isoformat(timespec="seconds"), strategy=strategy, symbol=sym, price=logged, outcome=outcome, detail=detail,
+                                    spread_pct=v["spread_pct"], fee_pct=v.get("fee_pct", ""), rvol=v["rvol"], gap_pct=v["gap_pct"], float_m=v["float_m"]))
                 if outcome == "taken":
                     qty = max(1, int(1000 / price))
                     entry = round(price * (1 + rnd.gauss(0, 0.002)), 4)

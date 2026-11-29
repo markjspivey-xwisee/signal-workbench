@@ -35,9 +35,10 @@ def clock(minute):
 
 
 @dataclass(frozen=True)
-class Rule:
-    """One threshold a signal must pass. `column` names a numeric column of the signal table."""
-    key: str
+class Condition:
+    """One threshold: `column` (a numeric column of the signal table, or "price") compared with `value`.
+    `id` is the name of its slider: the rule's key, or "<rule key>.<condition key>" in a rule with several."""
+    id: str
     label: str
     column: str
     op: str
@@ -47,12 +48,31 @@ class Rule:
     step: float
     missing: str = "pass"        # what a signal with no value in the column does: "pass" or "fail"
     unit: str = ""
+    group: int = 1
 
     def passes(self, measure, value=None):
         value = self.value if value is None else value
         if measure is None:
             return self.missing == "pass"
         return {"<=": measure <= value, ">=": measure >= value, "<": measure < value, ">": measure > value}[self.op]
+
+
+@dataclass(frozen=True)
+class Rule:
+    """What a signal must pass to be taken. A rule holds one condition or several. Conditions that share a `group`
+    must all pass; the rule passes when any one group passes. So "A and B" is two conditions in one group, and
+    "(A and B) or C" puts C in a group of its own."""
+    key: str
+    label: str
+    conditions: tuple
+
+    def passes(self, measure_of, values=None):
+        """`measure_of(column)` gives the signal's number or None. `values` may override thresholds by condition id."""
+        values = values or {}
+        groups = {}
+        for c in self.conditions:
+            groups[c.group] = groups.get(c.group, True) and c.passes(measure_of(c.column), values.get(c.id))
+        return any(groups.values())
 
 
 @dataclass(frozen=True)
@@ -104,6 +124,8 @@ class Config:
     tax_rate: float
     fee_column: str
     spread_column: str
+    price_check: float            # a signal price further than this factor from what traded is not modelled; 0 = off
+    replay_step: int              # minutes between the marks of the session replay
     signals: Source
     bars: Source | None
     trades: Source | None
@@ -166,6 +188,29 @@ def _grid(values, live, where, reverse=False):
     return sorted(out, reverse=reverse)
 
 
+def _condition(c, where, ident, label):
+    if not c.get("column"):
+        raise ConfigError(f"{where}: 'column' is required (a numeric column of the signal table, or \"price\")")
+    op = c.get("op", "<=")
+    if op not in OPS:
+        raise ConfigError(f"{where}: 'op' must be one of {', '.join(OPS)}")
+    value = _number(c, "value", where)
+    lo, hi = _number(c, "min", where, default=min(0.0, value)), _number(c, "max", where, default=max(value * 2, value + 1))
+    if not lo <= value <= hi:
+        raise ConfigError(f"{where}: 'value' {value} must lie between min {lo} and max {hi}")
+    step = _number(c, "step", where, default=(hi - lo) / 100 or 1)
+    if step <= 0:
+        raise ConfigError(f"{where}: 'step' must be above 0")
+    missing = c.get("missing", "pass")
+    if missing not in ("pass", "fail"):
+        raise ConfigError(f"{where}: 'missing' must be \"pass\" or \"fail\"")
+    group = c.get("group", 1)
+    if isinstance(group, bool) or not isinstance(group, int) or group < 1:
+        raise ConfigError(f"{where}: 'group' must be a whole number from 1 up")
+    return Condition(id=ident, label=label, column=str(c["column"]), op=op, value=value, min=lo, max=hi, step=step,
+                     missing=missing, unit=str(c.get("unit", "")), group=group)
+
+
 def _strategy(raw, i, defaults):
     where = f"[[strategy]] #{i + 1}"
     name = raw.get("name")
@@ -191,26 +236,23 @@ def _strategy(raw, i, defaults):
     for j, r in enumerate(raw.get("rule") or ()):
         rw = f"{where}, rule #{j + 1}"
         key = r.get("key")
-        if not key or key in seen or key == "taken":
-            raise ConfigError(f"{rw}: 'key' is required, must be unique in the strategy and cannot be \"taken\"")
+        if not key or key in seen or key == "taken" or "." in str(key):
+            raise ConfigError(f"{rw}: 'key' is required, must be unique in the strategy, cannot be \"taken\" and cannot contain a dot")
         seen.add(key)
-        if not r.get("column"):
-            raise ConfigError(f"{rw}: 'column' is required (a numeric column of the signal table)")
-        op = r.get("op", "<=")
-        if op not in OPS:
-            raise ConfigError(f"{rw}: 'op' must be one of {', '.join(OPS)}")
-        value = _number(r, "value", rw)
-        lo, hi = _number(r, "min", rw, default=min(0.0, value)), _number(r, "max", rw, default=max(value * 2, value + 1))
-        if not lo <= value <= hi:
-            raise ConfigError(f"{rw}: 'value' {value} must lie between min {lo} and max {hi}")
-        step = _number(r, "step", rw, default=(hi - lo) / 100 or 1)
-        if step <= 0:
-            raise ConfigError(f"{rw}: 'step' must be above 0")
-        missing = r.get("missing", "pass")
-        if missing not in ("pass", "fail"):
-            raise ConfigError(f"{rw}: 'missing' must be \"pass\" or \"fail\"")
-        rules.append(Rule(key=str(key), label=str(r.get("label", key)), column=str(r["column"]), op=op, value=value,
-                          min=lo, max=hi, step=step, missing=missing, unit=str(r.get("unit", ""))))
+        nested = r.get("condition")
+        if nested is not None and "column" in r:
+            raise ConfigError(f"{rw}: give either 'column' on the rule itself, or [[strategy.rule.condition]] tables, not both")
+        if nested is not None and (not isinstance(nested, list) or not nested):
+            raise ConfigError(f"{rw}: [[strategy.rule.condition]] must be a list of tables")
+        conditions, cseen = [], set()
+        for n, c in enumerate(nested if nested is not None else [r]):
+            cw = rw if nested is None else f"{rw}, condition #{n + 1}"
+            ckey = None if nested is None else c.get("key")
+            if nested is not None and (not ckey or ckey in cseen or "." in str(ckey)):
+                raise ConfigError(f"{cw}: 'key' is required, must be unique in the rule and cannot contain a dot")
+            cseen.add(ckey)
+            conditions.append(_condition(c, cw, str(key) if nested is None else f"{key}.{ckey}", str(c.get("label", key if nested is None else ckey))))
+        rules.append(Rule(key=str(key), label=str(r.get("label", key)), conditions=tuple(conditions)))
     notional = _number(raw, "notional", where, default=defaults["notional"])
     if notional <= 0:
         raise ConfigError(f"{where}: 'notional' must be above 0")
@@ -251,9 +293,17 @@ def parse(raw: dict, base_dir=None) -> Config:
     if len({s.name for s in strategies}) != len(strategies):
         raise ConfigError("strategy names must be unique")
     rollover = wb.get("session_rollover")
+    model = raw.get("model") or {}
+    price_check = _number(model, "price_check", "[model]", default=2.0)
+    if price_check != 0 and price_check <= 1:
+        raise ConfigError("[model] price_check must be above 1 (2 means: not modelled when the signal price is under half or over double what traded), or 0 to switch it off")
+    replay_step = _number(model, "replay_step", "[model]", default=5.0)
+    if replay_step != int(replay_step) or not 1 <= replay_step <= 60:
+        raise ConfigError("[model] replay_step must be a whole number of minutes from 1 to 60")
     return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz,
                   rollover=None if rollover is None else parse_clock(rollover, "[workbench] session_rollover"),
                   notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
-                  spread_column=str(costs.get("spread_column", "spread_pct")), signals=_source(sources, "signals", True),
+                  spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),
+                  signals=_source(sources, "signals", True),
                   bars=_source(sources, "bars", False), trades=_source(sources, "trades", False), strategies=strategies,
                   base_dir=Path(base_dir) if base_dir else Path.cwd())

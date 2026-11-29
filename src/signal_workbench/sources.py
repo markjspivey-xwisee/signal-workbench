@@ -19,7 +19,8 @@ from pathlib import Path
 
 from .config import Config, ConfigError, Source
 
-SIGNAL_COLUMNS = ("id", "time", "strategy", "symbol", "side", "price", "outcome", "detail")
+SIGNAL_COLUMNS = ("id", "time", "strategy", "symbol", "side", "price", "outcome", "detail", "weight", "unmodelled", "locked", "if_cleared")
+TRUE = ("1", "true", "yes", "y")
 
 
 class DataError(ValueError):
@@ -37,6 +38,10 @@ class Signal:
     side: str | None = None           # None = the strategy's side
     detail: str = ""
     measures: dict = field(default_factory=dict)    # numeric columns: what was known when the signal fired
+    weight: float = 1.0               # share of the strategy's notional this signal stands for (a ladder leg: 0.25)
+    unmodelled: str = ""              # a reason this signal could not have been traded at its price; it is not modelled
+    locked: bool = False              # stopped for something no rule measures: no slider may let it through
+    if_cleared: str = "taken"         # the outcome a what-if gives it once it passes every rule (e.g. "paused")
 
 
 @dataclass
@@ -87,8 +92,8 @@ def _float(text):
 
 
 class CsvSignals:
-    """One row per signal. Required columns: time, strategy, symbol, outcome. Optional: id, side, price, detail.
-    Every other column that holds numbers becomes a measure a rule can test."""
+    """One row per signal. Required columns: time, strategy, symbol, outcome. Optional: id, side, price, detail,
+    weight, unmodelled, locked, if_cleared. Every other column that holds numbers becomes a measure a rule can test."""
 
     def __init__(self, path, config: Config, **_options):
         self.path, self.config = Path(path), config
@@ -108,9 +113,14 @@ class CsvSignals:
                 if side not in (None, "short", "long"):
                     raise DataError(f"{where}: side must be short or long, got {side!r}")
                 measures = {c: v for c in extra if (v := _float(row.get(c))) is not None}
+                weight = _float(row.get("weight"))
+                if weight is not None and weight <= 0:
+                    raise DataError(f"{where}: weight must be above 0, got {weight}")
                 yield Signal(id=(row.get("id") or "").strip() or f"row{n}", time=parse_time(row["time"], self.config.timezone, where),
                              strategy=row["strategy"].strip(), symbol=row["symbol"].strip(), outcome=(row.get("outcome") or "").strip() or "unclassified",
-                             price=_float(row.get("price")), side=side, detail=(row.get("detail") or "").strip(), measures=measures)
+                             price=_float(row.get("price")), side=side, detail=(row.get("detail") or "").strip(), measures=measures,
+                             weight=1.0 if weight is None else weight, unmodelled=(row.get("unmodelled") or "").strip(),
+                             locked=(row.get("locked") or "").strip().lower() in TRUE, if_cleared=(row.get("if_cleared") or "").strip() or "taken")
 
 
 class CsvBars:

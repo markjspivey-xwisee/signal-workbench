@@ -6,41 +6,53 @@
 <title>{{TITLE}}</title>
 <style>
 :root{--page:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;--axis:#c3c2b7;
-  --s1:#2a78d6;--s2:#eb6834;--good:#0ca30c;--bad:#d03b3b;--accent:#256abf;--chip:#f0efec}
+  --s1:#2a78d6;--s2:#eb6834;--good:#0ca30c;--bad:#d03b3b;--accent:#256abf;--chip:#f0efec;--up:#2a78d6;--down:#d03b3b;--mid:#f0efec}
 @media (prefers-color-scheme:dark){:root{--page:#0d0d0d;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#898781;--grid:#2c2c2a;--axis:#383835;
-  --s1:#3987e5;--s2:#d95926;--good:#0ca30c;--bad:#e66767;--accent:#6da7ec;--chip:#2c2c2a}}
+  --s1:#3987e5;--s2:#d95926;--good:#0ca30c;--bad:#e66767;--accent:#6da7ec;--chip:#2c2c2a;--up:#3987e5;--down:#d03b3b;--mid:#383835}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
-h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:0 0 10px}
+h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:0 0 10px}h3{font-size:13px;margin:0 0 6px}
 .sub{color:var(--ink2);font-size:12px;margin-bottom:16px}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+.bar label{font-size:12px;color:var(--ink2)}
 .tabs{display:flex;flex-wrap:wrap;gap:4px}
 button,select,input[type=text]{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:5px 10px}
 button{cursor:pointer}button[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
-button:focus-visible,select:focus-visible,input:focus-visible,th:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:focus-visible,select:focus-visible,input:focus-visible,th:focus-visible,td:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px;margin-bottom:14px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
 .tile{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:10px 12px}
 .tile .k{font-size:12px;color:var(--ink2)}.tile .n{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}.tile .h{font-size:11px;color:var(--muted)}
 .two{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,1.6fr);gap:14px}
-@media (max-width:820px){.two{grid-template-columns:1fr}}
-.rule{margin-bottom:12px}.rule label{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.half{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}
+@media (max-width:820px){.two,.half{grid-template-columns:1fr}}
+.rulebox{border:1px solid var(--grid);border-radius:8px;padding:8px 10px;margin-bottom:10px}
+.rule{margin-bottom:10px}.rule:last-child{margin-bottom:0}.rule label{display:flex;justify-content:space-between;gap:8px;font-size:13px}
 .rule input[type=range]{width:100%;accent-color:var(--accent)}
 .rule .live{font-size:11px;color:var(--muted)}
+.or{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:4px 0 8px}
 .exits{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.exits label{font-size:12px;color:var(--ink2);display:block}.exits select{width:100%}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
 th{font-size:12px;color:var(--ink2);font-weight:600}td.r,th.r{text-align:right}
 th[data-sort]{cursor:pointer}
 .scroll{overflow-x:auto}
-.pos{color:var(--good)}.neg{color:var(--bad)}
+.pos{color:var(--good)}.neg{color:var(--bad)}.dim{color:var(--muted)}
 .chip{display:inline-block;background:var(--chip);border-radius:10px;padding:0 8px;font-size:12px}
 .chip.taken{background:var(--ink);color:var(--surface)}
 .legend{display:flex;gap:16px;font-size:12px;color:var(--ink2);margin-bottom:6px}.key{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
-#chart{position:relative}#chart svg{display:block;width:100%;height:auto}
-#tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:6px 8px;font-size:12px;display:none;min-width:150px}
+.plot{position:relative}.plot svg{display:block;width:100%;height:auto}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:6px 8px;font-size:12px;display:none;min-width:150px;z-index:2}
 .note{font-size:12px;color:var(--muted);margin-top:8px}
+table.heat{width:auto;border-collapse:separate;border-spacing:2px}
+table.heat th,table.heat td{border:0;padding:6px 8px;text-align:right;font-size:12px}
+table.heat td{border-radius:4px;cursor:pointer;min-width:58px;color:var(--ink)}
+table.heat td.now{outline:2px solid var(--ink);outline-offset:-2px}
+table.heat td.none{cursor:default;color:var(--muted)}
+.scale{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:8px}
+.scale i{display:inline-block;width:120px;height:8px;border-radius:4px;background:linear-gradient(90deg,color-mix(in oklab,var(--down) 60%,var(--mid)),var(--mid),color-mix(in oklab,var(--up) 60%,var(--mid)))}
+#replayRange{flex:1;min-width:180px;accent-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -51,6 +63,7 @@ th[data-sort]{cursor:pointer}
 <div class="bar">
   <label>From <select id="from"></select></label><label>To <select id="to"></select></label>
   <button id="latest">Latest</button><button id="last5">Last 5</button><button id="all">All</button>
+  <button id="copy" title="Copy a link that reopens this page with the same strategy, sessions, sliders and exit">Copy link to this view</button>
 </div>
 <div class="tiles" id="tiles"></div>
 <div class="two">
@@ -62,11 +75,31 @@ th[data-sort]{cursor:pointer}
 </div>
 <div class="card"><h2>Running modelled result by session</h2>
   <div class="legend"><span><span class="key" style="background:var(--s1)"></span>As logged</span><span><span class="key" style="background:var(--s2)"></span>What-if</span></div>
-  <div id="chart"><div id="tip"></div></div>
+  <div class="plot" id="chart"><div class="tip"></div></div>
   <details><summary class="note">Show as a table</summary><div class="scroll"><table id="daytable"></table></div></details>
 </div>
+<div class="half">
+  <div class="card" id="gridcard"><h2>Two-rule grid</h2>
+    <div class="bar"><label>Across <select id="gx"></select></label><label>Down <select id="gy"></select></label></div>
+    <div class="scroll"><table class="heat" id="grid"></table></div>
+    <div class="scale"><span>loss</span><i></i><span>gain</span></div>
+    <div class="note">After-tax what-if result of the taken signals at each pair of values, every other slider as it stands. The outlined cell is where the sliders are now. Click a cell to move both sliders there.</div></div>
+  <div class="card" id="exitcard"><h2>Exit grid</h2>
+    <div class="scroll"><table class="heat" id="xgrid"></table></div>
+    <div class="scale"><span>loss</span><i></i><span>gain</span></div>
+    <div class="note" id="xnote"></div></div>
+</div>
+<div class="card" id="replaycard"><h2>Session replay</h2>
+  <div class="bar"><label>Session <select id="rday"></select></label><button id="play" aria-pressed="false">Play</button>
+    <input type="range" id="replayRange" min="0" max="0" step="1" value="0" aria-label="Time of day"><b id="rclock"></b></div>
+  <div class="legend"><span><span class="key" style="background:var(--s1)"></span>As logged</span><span><span class="key" style="background:var(--s2)"></span>What-if</span></div>
+  <div class="plot" id="replay"><div class="tip"></div></div>
+  <div class="note" id="rnote"></div>
+  <div class="scroll"><table id="rtable"></table></div>
+</div>
 <div class="card"><h2>Signals</h2>
-  <div class="bar"><input type="text" id="q" placeholder="Filter by symbol or detail" aria-label="Filter signals"><select id="fo" aria-label="Filter by outcome"></select><span class="note" id="count" style="margin:0"></span></div>
+  <div class="bar"><input type="text" id="q" placeholder="Filter by symbol or detail" aria-label="Filter signals"><select id="fo" aria-label="Filter by outcome"></select>
+    <button id="csv">Download as CSV</button><span class="note" id="count" style="margin:0"></span></div>
   <div class="scroll"><table id="signals"></table></div>
 </div>
 <div class="note" id="foot"></div>
@@ -77,10 +110,14 @@ const DATA = /*__WORKBENCH_DATA__*/null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money = v => v == null ? "–" : (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 0});
-const cls = v => v == null || v === 0 ? "" : v > 0 ? "pos" : "neg";
-const num = v => v == null ? "" : (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
-const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions;
-const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: ""};
+const cls = v => v == null || Math.round(v) === 0 ? "" : v > 0 ? "pos" : "neg";
+const num = v => v == null ? "" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(Math.abs(v) >= 1e7 ? 0 : 1) + "M" : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+const amount = (v, unit) => unit === "$" ? "$" + num(v) : num(v) + (unit || "");
+const clock = m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
+const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5;
+for (const st of S) st.conds = st.rules.flatMap(r => r.conds);
+const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", gx: null, gy: null, rday: null, rslot: null};
+let timer = null;
 
 function label(st, key) {
   if (key === "taken") return "Taken";
@@ -88,44 +125,64 @@ function label(st, key) {
   return r ? r.label : key.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 }
 function measure(r, col) { return col === "price" ? (r.px ?? null) : (r.v && r.v[col] != null ? r.v[col] : null); }
-function passes(rule, value, limit) {
-  if (value == null) return rule.missing === "pass";
-  return rule.op === "<=" ? value <= limit : rule.op === ">=" ? value >= limit : rule.op === "<" ? value < limit : value > limit;
+function passes(c, value, limit) {
+  if (value == null) return c.missing === "pass";
+  return c.op === "<=" ? value <= limit : c.op === ">=" ? value >= limit : c.op === "<" ? value < limit : value > limit;
 }
-function whatIf(st, r) {
-  for (const rule of st.rules) if (!passes(rule, measure(r, rule.col), state.vals[rule.key])) return rule.key;
-  if (r.o === "taken" || st.rules.some(x => x.key === r.o)) return "taken";
+// Conditions sharing a group must all pass; the rule passes when any one group passes.
+function rulePasses(rule, r, vals) {
+  const groups = new Map();
+  for (const c of rule.conds) groups.set(c.group, (groups.get(c.group) ?? true) && passes(c, measure(r, c.col), vals[c.id]));
+  for (const ok of groups.values()) if (ok) return true;
+  return false;
+}
+function whatIf(st, r, vals) {
+  for (const rule of st.rules) if (!rulePasses(rule, r, vals)) return rule.key;
+  if (r.o === "taken") return "taken";
+  if (!r.lk && st.rules.some(x => x.key === r.o)) return r.ic || "taken";
   return r.o;
 }
-function usd(st, r) {
+function size(st, r) { return st.notional * (r.w ?? 1); }
+function usd(st, r, exit) {
   if (!r.gx) return null;
-  const g = r.gx[state.exit];
+  const g = r.gx[exit ?? state.exit];
   if (g == null) return null;
   const spread = measure(r, M.spread_column) ?? st.spread;
-  return g / 10000 * st.notional - spread / 100 * st.notional;
+  return (g / 10000 - spread / 100) * size(st, r);
 }
-function fee(st, r) { return (measure(r, M.fee_column) ?? st.fee) / 100 * st.notional; }
-function total(st, rows) {
+function fee(st, r) { return (measure(r, M.fee_column) ?? st.fee) / 100 * size(st, r); }
+function total(st, rows, exit) {
   let g = 0, f = 0, n = 0;
-  for (const r of rows) { const u = usd(st, r); if (u != null) { g += u; f += fee(st, r); n++; } }
+  for (const r of rows) { const u = usd(st, r, exit); if (u != null) { g += u; f += fee(st, r); n++; } }
   return {gross: g, fees: f, priced: n, net: g - f, after: g - Math.max(g, 0) * M.tax_rate - f};
 }
 function exitIndex(st, a, b, c) { return (a * st.targets.length + b) * st.times.length + c; }
+function exitParts(st, i) { return [Math.floor(i / (st.targets.length * st.times.length)), Math.floor(i / st.times.length) % st.targets.length, i % st.times.length]; }
 function resetStrategy() {
   const st = S[state.s];
-  state.vals = Object.fromEntries(st.rules.map(r => [r.key, r.value]));
+  state.vals = Object.fromEntries(st.conds.map(c => [c.id, c.value]));
   state.exit = st.live;
+  state.gx = st.conds[0]?.id ?? null; state.gy = st.conds[1]?.id ?? null;
 }
 function inRange() { return ROWS.filter(r => r.s === state.s && r.d >= state.from && r.d <= state.to); }
+function heat(v, max) {
+  if (v == null || !max) return "var(--mid)";
+  const share = Math.round(Math.min(1, Math.abs(v) / max) * 60);
+  return `color-mix(in oklab, var(--${v >= 0 ? "up" : "down"}) ${share}%, var(--mid))`;
+}
 
 function drawControls() {
   const st = S[state.s];
   $("tabs").innerHTML = S.map((s, i) => `<button data-i="${i}" aria-pressed="${i === state.s}">${esc(s.name)}</button>`).join("");
-  $("rules").innerHTML = st.rules.length ? st.rules.map(r => `<div class="rule"><label for="r_${esc(r.key)}"><span>${esc(r.label)}</span><b id="v_${esc(r.key)}"></b></label>
-    <input type="range" id="r_${esc(r.key)}" data-key="${esc(r.key)}" min="${r.min}" max="${r.max}" step="${r.step}" value="${state.vals[r.key]}">
-    <div class="live">${esc(r.col)} ${esc(r.op)} this value. Configured: ${num(r.value)}${esc(r.unit)}. Signals with no value ${r.missing === "pass" ? "pass" : "are stopped"}.</div></div>`).join("")
-    : `<div class="note">This strategy has no rules in the configuration.</div>`;
-  const a = Math.floor(state.exit / (st.targets.length * st.times.length)), b = Math.floor(state.exit / st.times.length) % st.targets.length, c = state.exit % st.times.length;
+  const slider = c => `<div class="rule"><label for="r_${esc(c.id)}"><span>${esc(c.label)}</span><b id="v_${esc(c.id)}"></b></label>
+    <input type="range" id="r_${esc(c.id)}" data-key="${esc(c.id)}" min="${c.min}" max="${c.max}" step="${c.step}" value="${state.vals[c.id]}">
+    <div class="live">${esc(c.col)} ${esc(c.op)} this value. Configured: ${esc(amount(c.value, c.unit))}. Signals with no value ${c.missing === "pass" ? "pass" : "are stopped"}.</div></div>`;
+  $("rules").innerHTML = st.rules.length ? st.rules.map(r => {
+    if (r.conds.length === 1) return slider(r.conds[0]);
+    const groups = [...new Set(r.conds.map(c => c.group))].sort((a, b) => a - b);
+    return `<div class="rulebox"><h3>${esc(r.label)}</h3>` + groups.map((g, i) => (i ? `<div class="or">or</div>` : "") + r.conds.filter(c => c.group === g).map(slider).join("")).join("") + `</div>`;
+  }).join("") : `<div class="note">This strategy has no rules in the configuration.</div>`;
+  const [a, b, c] = exitParts(st, state.exit);
   const opt = (list, sel, f) => list.map((v, i) => `<option value="${i}"${i === sel ? " selected" : ""}>${esc(f(v))}</option>`).join("");
   $("exits").innerHTML = `<div><label for="xs">Stop</label><select id="xs">${opt(st.stops, a, v => v == null ? "none" : v + "% against")}</select></div>
     <div><label for="xt">Target</label><select id="xt">${opt(st.targets, b, v => v == null ? "none" : v + "% in favour")}</select></div>
@@ -134,23 +191,28 @@ function drawControls() {
   $("fo").innerHTML = `<option value="">Any outcome</option>` + outs.map(o => `<option value="${esc(o)}"${o === state.fo ? " selected" : ""}>${esc(label(st, o))}</option>`).join("");
   $("from").innerHTML = DAYS.map(d => `<option${d === state.from ? " selected" : ""}>${d}</option>`).join("");
   $("to").innerHTML = DAYS.map(d => `<option${d === state.to ? " selected" : ""}>${d}</option>`).join("");
+  const copt = sel => st.conds.map(c => { const r = st.rules.find(r => r.conds.includes(c));
+    return `<option value="${esc(c.id)}"${c.id === sel ? " selected" : ""}>${esc(r.conds.length > 1 ? r.label + ": " + c.label : c.label)}</option>`; }).join("");
+  $("gridcard").hidden = st.conds.length < 2;
+  $("gx").innerHTML = copt(state.gx); $("gy").innerHTML = copt(state.gy);
+  $("exitcard").hidden = st.stops.length * st.targets.length < 2;
 }
 
 function draw() {
   const st = S[state.s], rows = inRange();
-  for (const r of st.rules) { const el = $("v_" + r.key); if (el) el.textContent = num(state.vals[r.key]) + r.unit; }
-  for (const r of rows) r._w = whatIf(st, r);
+  for (const c of st.conds) { const el = $("v_" + c.id); if (el) el.textContent = amount(state.vals[c.id], c.unit); }
+  for (const r of rows) r._w = whatIf(st, r, state.vals);
   const logged = rows.filter(r => r.o === "taken"), wtaken = rows.filter(r => r._w === "taken");
   const tl = total(st, logged), tw = total(st, wtaken);
   const real = logged.filter(r => r.real != null), realSum = real.reduce((a, r) => a + r.real, 0);
+  const unmodelled = rows.filter(r => r.mn).length;
   const tile = (k, n, h, c) => `<div class="tile"><div class="k">${k}</div><div class="n ${c || ""}">${n}</div><div class="h">${h}</div></div>`;
-  $("tiles").innerHTML = tile("Signals", rows.length, state.from === state.to ? state.from : state.from + " to " + state.to)
+  $("tiles").innerHTML = tile("Signals", rows.length, (state.from === state.to ? state.from : state.from + " to " + state.to) + (unmodelled ? `; ${unmodelled} not modelled` : ""))
     + tile("Taken, as logged", logged.length, tl.priced + " with a modelled result")
     + tile("Taken, what-if", wtaken.length, (wtaken.length - logged.length >= 0 ? "+" : "") + (wtaken.length - logged.length) + " against as logged")
     + tile("After-tax, as logged", money(tl.after), `gross ${money(tl.gross)}, fees ${money(tl.fees)}`, cls(tl.after))
     + tile("After-tax, what-if", money(tw.after), `gross ${money(tw.gross)}, fees ${money(tw.fees)}`, cls(tw.after))
     + (M.has_trades ? tile("Real result", real.length ? money(realSum) : "–", real.length + " of " + logged.length + " taken signals matched", real.length ? cls(realSum) : "") : "");
-  // funnel
   const keys = [...st.rules.map(r => r.key)];
   for (const o of [...new Set(rows.flatMap(r => [r.o, r._w]))].sort()) if (o !== "taken" && !keys.includes(o)) keys.push(o);
   keys.push("taken");
@@ -159,93 +221,234 @@ function draw() {
       const w = rows.filter(r => r._w === k), t = total(st, w);
       return `<tr><td><span class="chip ${k === "taken" ? "taken" : ""}">${esc(label(st, k))}</span></td><td class="r">${rows.filter(r => r.o === k).length}</td><td class="r">${w.length}</td>
         <td class="r ${cls(t.net)}">${t.priced ? money(t.net) : "–"}</td></tr>`; }).join("") + "</tbody>";
-  drawChart(st, rows);
+  drawDays(st, rows);
+  drawGrid(st, rows);
+  drawExitGrid(st, wtaken);
+  drawReplay(st);
   drawSignals(st, rows);
-  $("foot").textContent = `One modelled position is ${money(st.notional)} per signal, entered at the signal price. Stop is checked before target inside a minute. After-tax = gross, less ${Math.round(M.tax_rate * 100)}% of a gain, less fees. This is a model, not an account statement.`;
+  $("foot").textContent = `One modelled position is ${money(st.notional)} per signal (times the signal's weight, where it has one), entered at the signal price. Stop is checked before target inside a minute. After-tax = gross, less ${Math.round(M.tax_rate * 100)}% of a gain, less fees. This is a model, not an account statement.`;
+  saveHash();
 }
 
-function drawChart(st, rows) {
+// One line chart, used by the session chart and the replay. series: [{name, color, vals}]; mark: index of a vertical marker.
+function lineChart(boxId, labels, series, describe, mark, onPick) {
+  const W = 720, H = 240, L = 56, R = 70, T = 12, B = 26, n = labels.length, last = n - 1;
+  const all = series.flatMap(s => s.vals), lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
+  const x = i => n === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / last;
+  const y = v => T + (hi - v) / span * (H - T - B);
+  const path = c => c.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
+  const ends = series.map(s => y(s.vals[last]));
+  const gap = series.length === 2 && Math.abs(ends[0] - ends[1]) < 12 ? (ends[0] <= ends[1] ? -7 : 7) : 0;
+  const svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(describe)}">
+    ${[lo, lo + span / 2, hi].map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${money(t)}</text>`).join("")}
+    <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>
+    <text x="${L}" y="${H - 6}" font-size="11" fill="var(--muted)">${esc(labels[0])}</text><text x="${W - R}" y="${H - 6}" font-size="11" fill="var(--muted)" text-anchor="end">${esc(labels[last])}</text>
+    ${mark == null ? "" : `<line x1="${x(mark)}" x2="${x(mark)}" y1="${T}" y2="${H - B}" stroke="var(--ink2)" stroke-dasharray="3 3"/>`}
+    ${series.map(s => `<path d="${path(s.vals)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`).join("")}
+    ${n === 1 ? series.map(s => `<circle cx="${x(0)}" cy="${y(s.vals[0])}" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`).join("") : ""}
+    ${mark == null ? "" : series.map(s => `<circle cx="${x(mark)}" cy="${y(s.vals[mark])}" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`).join("")}
+    ${series.map((s, k) => `<text x="${x(last) + 6}" y="${ends[k] + 4 + (k ? -gap : gap)}" font-size="11" fill="var(--ink2)">${money(s.vals[last])}</text>`).join("")}
+    <line class="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  const box = $(boxId), tip = box.querySelector(".tip");
+  box.querySelector("svg")?.remove();
+  box.insertAdjacentHTML("beforeend", svg);
+  const el = box.querySelector("svg"), cross = el.querySelector(".cross");
+  const at = ev => { const r = el.getBoundingClientRect(), px = (ev.clientX - r.left) / r.width * W; return [Math.max(0, Math.min(last, Math.round(n === 1 ? 0 : (px - L) / (W - L - R) * last))), r]; };
+  el.querySelector(".hit").addEventListener("pointermove", ev => {
+    const [i, r] = at(ev);
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${esc(labels[i])}</b>` + series.map(s => `<br><span class="key" style="background:${s.color}"></span>${esc(s.name)} ${money(s.vals[i])}${s.each ? ` (${money(s.each[i])} that day)` : ""}`).join("");
+    tip.style.display = "block";
+    tip.style.left = Math.max(0, Math.min(x(i) / W * r.width + 12, r.width - 230)) + "px"; tip.style.top = "8px";
+  });
+  if (onPick) el.querySelector(".hit").addEventListener("click", ev => onPick(at(ev)[0]));
+  el.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+}
+
+function drawDays(st, rows) {
   const days = DAYS.filter(d => d >= state.from && d <= state.to);
-  const net = set => days.map(d => { const t = total(st, set.filter(r => r.d === d)); return t.net; });
+  const net = set => days.map(d => total(st, set.filter(r => r.d === d)).net);
   const a = net(rows.filter(r => r.o === "taken")), b = net(rows.filter(r => r._w === "taken"));
   const cum = v => { let s = 0; return v.map(x => s += x); };
   const ca = cum(a), cb = cum(b);
   $("daytable").innerHTML = `<thead><tr><th>Session</th><th class="r">As logged</th><th class="r">Running</th><th class="r">What-if</th><th class="r">Running</th></tr></thead><tbody>`
     + days.map((d, i) => `<tr><td>${d}</td><td class="r ${cls(a[i])}">${money(a[i])}</td><td class="r">${money(ca[i])}</td><td class="r ${cls(b[i])}">${money(b[i])}</td><td class="r">${money(cb[i])}</td></tr>`).join("") + "</tbody>";
-  const W = 720, H = 240, L = 56, R = 70, T = 12, B = 26;
-  const lo = Math.min(0, ...ca, ...cb), hi = Math.max(0, ...ca, ...cb), span = hi - lo || 1;
-  const x = i => days.length === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / (days.length - 1);
-  const y = v => T + (hi - v) / span * (H - T - B);
-  const path = c => c.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
-  const ticks = [lo, lo + span / 2, hi];
-  const last = days.length - 1, gap = Math.abs(y(ca[last]) - y(cb[last])) < 12 ? (ca[last] >= cb[last] ? -7 : 7) : 0;
-  const svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Running modelled result by session, as logged and what-if">
-    ${ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${money(t)}</text>`).join("")}
-    <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>
-    <text x="${L}" y="${H - 6}" font-size="11" fill="var(--muted)">${days[0]}</text><text x="${W - R}" y="${H - 6}" font-size="11" fill="var(--muted)" text-anchor="end">${days[last]}</text>
-    <path d="${path(ca)}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round"/><path d="${path(cb)}" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round"/>
-    ${days.length === 1 ? `<circle cx="${x(0)}" cy="${y(ca[0])}" r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><circle cx="${x(0)}" cy="${y(cb[0])}" r="4" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"/>` : ""}
-    <text x="${x(last) + 6}" y="${y(ca[last]) + 4 + gap}" font-size="11" fill="var(--ink2)">${money(ca[last])}</text><text x="${x(last) + 6}" y="${y(cb[last]) + 4 - gap}" font-size="11" fill="var(--ink2)">${money(cb[last])}</text>
-    <line id="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" visibility="hidden"/><rect id="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
-  const box = $("chart"), tip = $("tip");
-  box.querySelector("svg")?.remove();
-  box.insertAdjacentHTML("beforeend", svg);
-  const el = box.querySelector("svg"), cross = el.querySelector("#cross");
-  const move = ev => {
-    const r = el.getBoundingClientRect(), px = (ev.clientX - r.left) / r.width * W;
-    const i = Math.max(0, Math.min(last, Math.round(days.length === 1 ? 0 : (px - L) / (W - L - R) * last)));
-    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
-    tip.innerHTML = `<b>${days[i]}</b><br><span class="key" style="background:var(--s1)"></span>As logged ${money(ca[i])} (${money(a[i])} that day)<br><span class="key" style="background:var(--s2)"></span>What-if ${money(cb[i])} (${money(b[i])} that day)`;
-    tip.style.display = "block";
-    const left = x(i) / W * r.width;
-    tip.style.left = Math.min(left + 12, r.width - 230) + "px"; tip.style.top = "8px";
-  };
-  el.querySelector("#hit").addEventListener("pointermove", move);
-  el.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+  lineChart("chart", days, [{name: "As logged", color: "var(--s1)", vals: ca, each: a}, {name: "What-if", color: "var(--s2)", vals: cb, each: b}],
+    "Running modelled result by session, as logged and what-if", null, i => { state.rday = days[i]; state.rslot = null; drawReplay(st); $("replaycard").scrollIntoView({behavior: "smooth", block: "nearest"}); });
 }
 
-function drawSignals(st, rows) {
-  const cols = st.columns.filter(c => c !== "price");
+function gridValues(c, current) {
+  const set = new Set([current]);
+  for (let i = 0; i < 7; i++) set.add(+(c.min + Math.round((c.max - c.min) * i / 6 / c.step) * c.step).toFixed(6));
+  return [...set].filter(v => v >= c.min - 1e-9 && v <= c.max + 1e-9).sort((a, b) => a - b);
+}
+function drawGrid(st, rows) {
+  if (st.conds.length < 2) return;
+  const cx = st.conds.find(c => c.id === state.gx) || st.conds[0], cy = st.conds.find(c => c.id === state.gy) || st.conds[1];
+  if (cx === cy) { $("grid").innerHTML = `<tr><td class="none">Choose two different sliders.</td></tr>`; return; }
+  const xs = gridValues(cx, state.vals[cx.id]), ys = gridValues(cy, state.vals[cy.id]);
+  const cells = ys.map(yv => xs.map(xv => {
+    const vals = {...state.vals, [cx.id]: xv, [cy.id]: yv};
+    const taken = rows.filter(r => whatIf(st, r, vals) === "taken");
+    return {xv, yv, n: taken.length, t: total(st, taken)};
+  }));
+  const max = Math.max(0, ...cells.flat().map(c => Math.abs(c.t.after)));
+  $("grid").innerHTML = `<thead><tr><th>${esc(cy.label)} ↓ &nbsp; ${esc(cx.label)} →</th>${xs.map(v => `<th>${esc(amount(v, cx.unit))}</th>`).join("")}</tr></thead><tbody>`
+    + cells.map((row, i) => `<tr><th>${esc(amount(ys[i], cy.unit))}</th>` + row.map(c => {
+      const now = c.xv === state.vals[cx.id] && c.yv === state.vals[cy.id];
+      return `<td tabindex="0" data-gx="${c.xv}" data-gy="${c.yv}" class="${now ? "now" : ""}" style="background:${heat(c.t.priced ? c.t.after : null, max)}"
+        title="${esc(cx.label)} ${esc(amount(c.xv, cx.unit))}, ${esc(cy.label)} ${esc(amount(c.yv, cy.unit))}: ${c.n} taken, ${c.t.priced} modelled, after-tax ${money(c.t.after)}">${c.t.priced ? money(c.t.after) : "–"}</td>`; }).join("") + "</tr>").join("") + "</tbody>";
+}
+function drawExitGrid(st, taken) {
+  if (st.stops.length * st.targets.length < 2) return;
+  const [a0, b0, c0] = exitParts(st, state.exit);
+  const cells = st.stops.map((_s, a) => st.targets.map((_t, b) => total(st, taken, exitIndex(st, a, b, c0))));
+  const max = Math.max(0, ...cells.flat().map(t => Math.abs(t.after)));
+  const name = (v, word) => v == null ? "none" : v + "%";
+  $("xgrid").innerHTML = `<thead><tr><th>Stop ↓ &nbsp; Target →</th>${st.targets.map(v => `<th>${name(v)}</th>`).join("")}</tr></thead><tbody>`
+    + cells.map((row, a) => `<tr><th>${name(st.stops[a])}</th>` + row.map((t, b) => `<td tabindex="0" data-xa="${a}" data-xb="${b}" class="${a === a0 && b === b0 ? "now" : ""}" style="background:${heat(t.priced ? t.after : null, max)}"
+      title="Stop ${name(st.stops[a])}, target ${name(st.targets[b])}, close at ${st.times[c0]}: after-tax ${money(t.after)} over ${t.priced} modelled signals">${t.priced ? money(t.after) : "–"}</td>`).join("") + "</tr>").join("") + "</tbody>";
+  const [la, lb] = exitParts(st, st.live);
+  $("xnote").textContent = `After-tax result of the what-if taken signals under each stop and target, closing at ${st.times[c0]}. Configured: stop ${name(st.stops[la])}, target ${name(st.targets[lb])}. Click a cell to select that exit. The best cell of a grid flatters itself: it was picked after the fact.`;
+}
+
+// Session replay: the modelled result of one session through the day, under the CONFIGURED exit.
+function drawReplay(st) {
+  const days = DAYS.filter(d => d >= state.from && d <= state.to);
+  if (!state.rday || !days.includes(state.rday)) { state.rday = days[days.length - 1]; state.rslot = null; }
+  $("rday").innerHTML = days.map(d => `<option${d === state.rday ? " selected" : ""}>${d}</option>`).join("");
+  const rows = ROWS.filter(r => r.s === state.s && r.d === state.rday && r.p);
+  for (const r of rows) r._w = whatIf(st, r, state.vals);
+  const set = rows.filter(r => r.o === "taken" || r._w === "taken");
+  const show = !!set.length;
+  $("replay").style.display = $("rtable").style.display = show ? "" : "none";
+  $("replayRange").disabled = $("play").disabled = !show;
+  if (!show) { $("rnote").textContent = "No taken signal with a modelled result in this session."; $("rclock").textContent = ""; stopPlay(); return; }
+  const first = Math.min(...set.map(r => r.p[0])) - 1, lastSlot = Math.max(...set.map(r => r.p[0] + r.p[1].length - 1));
+  const slots = Array.from({length: lastSlot - first + 1}, (_, i) => first + i);
+  const value = (r, k) => {                              // net modelled dollars of one signal at mark k; null before it opens
+    if (k < r.p[0]) return null;
+    const bps = r.p[1][Math.min(k - r.p[0], r.p[1].length - 1)];
+    return (bps / 10000 - (measure(r, M.spread_column) ?? st.spread) / 100) * size(st, r) - fee(st, r);
+  };
+  const sum = pick => slots.map(k => set.filter(pick).reduce((a, r) => a + (value(r, k) ?? 0), 0));
+  const a = sum(r => r.o === "taken"), b = sum(r => r._w === "taken");
+  if (state.rslot == null || state.rslot > slots.length - 1) state.rslot = slots.length - 1;
+  const range = $("replayRange"); range.max = slots.length - 1; range.value = state.rslot;
+  const k = slots[state.rslot];
+  $("rclock").textContent = clock(k * STEP);
+  lineChart("replay", slots.map(s => clock(s * STEP)), [{name: "As logged", color: "var(--s1)", vals: a}, {name: "What-if", color: "var(--s2)", vals: b}],
+    "Modelled result of the session through the day, as logged and what-if", state.rslot, i => { state.rslot = i; stopPlay(); drawReplay(st); });
+  const open = r => k >= r.p[0] && k < r.p[0] + r.p[1].length - 1;
+  const list = set.filter(r => k >= r.p[0]).sort((x, y) => x.m - y.m);
+  $("rtable").innerHTML = `<thead><tr><th>Entered</th><th>Symbol</th><th>As logged</th><th>What-if</th><th>At ${clock(k * STEP)}</th><th class="r">Modelled, after costs</th></tr></thead><tbody>`
+    + (list.length ? list.map(r => { const v = value(r, k);
+      return `<tr><td>${r.t}</td><td>${esc(r.sym)}</td><td><span class="chip ${r.o === "taken" ? "taken" : ""}">${esc(label(st, r.o))}</span></td><td><span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span></td>
+        <td>${open(r) ? "open" : "closed"}</td><td class="r ${cls(v)}">${money(v)}</td></tr>`; }).join("") : `<tr><td colspan="6" class="dim">Nothing entered yet at this time.</td></tr>`) + "</tbody>";
+  $("rnote").textContent = `Marks every ${STEP} minutes. An open position is valued at the last minute close before the mark.`
+    + (state.exit !== st.live ? " The replay always uses the configured exit, not the exit selected above." : "");
+}
+function stopPlay() { if (timer) { clearInterval(timer); timer = null; } $("play").setAttribute("aria-pressed", "false"); $("play").textContent = "Play"; }
+function startPlay() {
+  const range = $("replayRange");
+  if (state.rslot >= +range.max) state.rslot = 0;
+  $("play").setAttribute("aria-pressed", "true"); $("play").textContent = "Pause";
+  timer = setInterval(() => { if (state.rslot >= +range.max) return stopPlay(); state.rslot++; drawReplay(S[state.s]); }, 120);
+}
+
+function filtered(st, rows) {
   const q = state.q.toLowerCase();
-  let list = rows.filter(r => (!state.fo || r.o === state.fo) && (!q || r.sym.toLowerCase().includes(q) || (r.det || "").toLowerCase().includes(q)));
+  const list = rows.filter(r => (!state.fo || r.o === state.fo) && (!q || r.sym.toLowerCase().includes(q) || (r.det || "").toLowerCase().includes(q)));
   const [key, dir] = state.sort;
   const val = r => key === "d" ? r.d + r.t : key === "sym" ? r.sym : key === "o" ? r.o : key === "w" ? r._w : key === "px" ? (r.px ?? -Infinity)
     : key === "usd" ? (usd(st, r) ?? -Infinity) : key === "real" ? (r.real ?? -Infinity) : (measure(r, key) ?? -Infinity);
-  list.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+  return list.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+}
+function drawSignals(st, rows) {
+  const cols = st.columns.filter(c => c !== "price"), list = filtered(st, rows), dir = state.sort[1];
   const shown = list.slice(0, 500);
   const th = (k, t, r) => `<th data-sort="${esc(k)}" tabindex="0"${r ? ' class="r"' : ""}>${esc(t)}${state.sort[0] === k ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`;
   $("signals").innerHTML = `<thead><tr>${th("d", "Time")}${th("sym", "Symbol")}${th("px", "Price", 1)}${cols.map(c => th(c, c, 1)).join("")}${th("o", "Outcome")}${th("w", "What-if")}${th("usd", "Modelled", 1)}${M.has_trades ? th("real", "Real", 1) : ""}<th>Detail</th></tr></thead><tbody>`
     + shown.map(r => { const u = usd(st, r), net = u == null ? null : u - fee(st, r);
       return `<tr><td>${r.d} ${r.t}</td><td>${esc(r.sym)}</td><td class="r">${r.px == null ? "" : num(r.px)}</td>${cols.map(c => `<td class="r">${num(measure(r, c))}</td>`).join("")}
-        <td><span class="chip ${r.o === "taken" ? "taken" : ""}">${esc(label(st, r.o))}</span></td><td>${r._w === r.o ? "" : `<span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span>`}</td>
-        <td class="r ${cls(net)}">${money(net)}</td>${M.has_trades ? `<td class="r ${cls(r.real)}">${r.real == null ? "" : money(r.real)}</td>` : ""}<td>${esc(r.det || "")}</td></tr>`; }).join("") + "</tbody>";
+        <td><span class="chip ${r.o === "taken" ? "taken" : ""}"${r.lk ? ' title="Stopped for something no rule measures: no slider lets it through"' : ""}>${esc(label(st, r.o))}${r.lk ? " ·" : ""}</span></td><td>${r._w === r.o ? "" : `<span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span>`}</td>
+        <td class="r ${cls(net)}">${net == null && r.mn ? `<span class="dim" title="${esc(r.mn)}">not modelled</span>` : money(net)}</td>${M.has_trades ? `<td class="r ${cls(r.real)}">${r.real == null ? "" : money(r.real)}</td>` : ""}
+        <td>${esc(r.det || "")}${r.mn ? `<span class="dim">${r.det ? " · " : ""}Not modelled: ${esc(r.mn)}</span>` : ""}</td></tr>`; }).join("") + "</tbody>";
   $("count").textContent = list.length > 500 ? `showing 500 of ${list.length}` : `${list.length} signal${list.length === 1 ? "" : "s"}`;
+}
+function downloadCsv() {
+  const st = S[state.s], cols = st.columns.filter(c => c !== "price"), list = filtered(st, inRange());
+  const cell = v => { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const lines = [["session", "time", "symbol", "price", ...cols, "outcome", "what_if", "modelled_after_costs", "real", "weight", "detail", "not_modelled"]];
+  for (const r of list) { const u = usd(st, r);
+    lines.push([r.d, r.t, r.sym, r.px, ...cols.map(c => measure(r, c)), r.o, r._w, u == null ? "" : (u - fee(st, r)).toFixed(2), r.real, r.w ?? 1, r.det, r.mn]); }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.map(l => l.map(cell).join(",")).join("\n")], {type: "text/csv"}));
+  a.download = `signals_${st.name.replace(/[^A-Za-z0-9]+/g, "_")}_${state.from}_${state.to}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// The view (strategy, sessions, sliders, exit) lives in the address after "#", so a link reopens it.
+function saveHash() {
+  const st = S[state.s], vals = {};
+  for (const c of st.conds) if (state.vals[c.id] !== c.value) vals[c.id] = state.vals[c.id];
+  const view = {s: st.name, from: state.from, to: state.to};
+  if (Object.keys(vals).length) view.vals = vals;
+  if (state.exit !== st.live) view.exit = state.exit;
+  try { history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(view))); } catch (e) { /* some viewers forbid it; the page works without */ }
+}
+function loadHash() {
+  try {
+    const view = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+    const i = S.findIndex(s => s.name === view.s);
+    if (i < 0) return;
+    state.s = i; resetStrategy();
+    const st = S[i];
+    if (DAYS.includes(view.from)) state.from = view.from;
+    if (DAYS.includes(view.to)) state.to = view.to;
+    if (state.from > state.to) state.from = state.to;
+    for (const c of st.conds) { const v = view.vals && view.vals[c.id]; if (typeof v === "number" && v >= c.min && v <= c.max) state.vals[c.id] = v; }
+    if (Number.isInteger(view.exit) && view.exit >= 0 && view.exit < st.stops.length * st.targets.length * st.times.length) state.exit = view.exit;
+  } catch (e) { /* no view in the address, or not one of ours */ }
 }
 
 function setRange(n) { state.to = DAYS[DAYS.length - 1]; state.from = DAYS[Math.max(0, DAYS.length - n)]; drawControls(); draw(); }
+function pickCell(t) {
+  const st = S[state.s];
+  if (t.dataset.gx != null) { state.vals[state.gx] = +t.dataset.gx; state.vals[state.gy] = +t.dataset.gy; drawControls(); draw(); }
+  else if (t.dataset.xa != null) { state.exit = exitIndex(st, +t.dataset.xa, +t.dataset.xb, exitParts(st, state.exit)[2]); drawControls(); draw(); }
+}
 document.addEventListener("click", ev => {
   const t = ev.target;
-  if (t.closest("#tabs button")) { state.s = +t.dataset.i; state.fo = ""; resetStrategy(); drawControls(); draw(); }
+  if (t.closest("#tabs button")) { state.s = +t.dataset.i; state.fo = ""; state.rslot = null; stopPlay(); resetStrategy(); drawControls(); draw(); }
   else if (t.id === "latest") setRange(1); else if (t.id === "last5") setRange(5); else if (t.id === "all") setRange(DAYS.length);
   else if (t.id === "reset") { resetStrategy(); drawControls(); draw(); }
+  else if (t.id === "csv") downloadCsv();
+  else if (t.id === "play") { timer ? stopPlay() : startPlay(); }
+  else if (t.id === "copy") { const done = () => { t.textContent = "Link copied"; setTimeout(() => t.textContent = "Copy link to this view", 1500); };
+    navigator.clipboard ? navigator.clipboard.writeText(location.href).then(done, () => prompt("Copy this link", location.href)) : prompt("Copy this link", location.href); }
+  else if (t.dataset && (t.dataset.gx != null || t.dataset.xa != null)) pickCell(t);
   else if (t.dataset && t.dataset.sort) { state.sort = [t.dataset.sort, state.sort[0] === t.dataset.sort ? -state.sort[1] : 1]; draw(); }
 });
-document.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target.dataset && ev.target.dataset.sort) ev.target.click(); });
+document.addEventListener("keydown", ev => { const d = ev.target.dataset; if (ev.key === "Enter" && d && (d.sort || d.gx != null || d.xa != null)) ev.target.click(); });
 document.addEventListener("input", ev => {
-  const t = ev.target, st = S[state.s];
+  const t = ev.target;
   if (t.dataset.key) { state.vals[t.dataset.key] = +t.value; draw(); }
   else if (t.id === "q") { state.q = t.value; draw(); }
+  else if (t.id === "replayRange") { state.rslot = +t.value; stopPlay(); drawReplay(S[state.s]); }
 });
 document.addEventListener("change", ev => {
   const t = ev.target, st = S[state.s];
   if (t.id === "from") { state.from = t.value; if (state.to < state.from) state.to = state.from; drawControls(); draw(); }
   else if (t.id === "to") { state.to = t.value; if (state.from > state.to) state.from = state.to; drawControls(); draw(); }
   else if (t.id === "fo") { state.fo = t.value; draw(); }
+  else if (t.id === "gx" || t.id === "gy") { state[t.id] = t.value; draw(); }
+  else if (t.id === "rday") { state.rday = t.value; state.rslot = null; stopPlay(); drawReplay(st); }
   else if (["xs", "xt", "xe"].includes(t.id)) { state.exit = exitIndex(st, +$("xs").value, +$("xt").value, +$("xe").value); draw(); }
 });
 $("title").textContent = M.title;
 $("sub").textContent = `Built ${M.generated} (${M.timezone}). ${DAYS.length} session${DAYS.length === 1 ? "" : "s"}, ${ROWS.length} signals. ` + (M.has_bars ? `${M.modelled_sessions.length} session(s) with minute bars.` : "No minute bars: nothing is modelled.");
-if (DAYS.length) { state.from = DAYS[0]; resetStrategy(); drawControls(); draw(); } else { $("tiles").innerHTML = "<div class='note'>No signals were found for the configured strategies.</div>"; }
+if (DAYS.length) { state.from = DAYS[0]; resetStrategy(); loadHash(); drawControls(); draw(); } else { $("tiles").innerHTML = "<div class='note'>No signals were found for the configured strategies.</div>"; }
 </script>
 </body>
 </html>

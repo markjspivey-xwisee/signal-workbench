@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config, clock
-from .model import grid_returns
+from .model import grid_returns, path
 from .sources import make
 
 MARKER = "/*__WORKBENCH_DATA__*/null"
@@ -61,12 +61,39 @@ def collect(config: Config, log=lambda message: None):
             if s.measures:
                 row["v"] = s.measures
                 columns[st.name].update(s.measures)
-            after = [(b[0], b[2], b[3], b[4]) for b in bars.get(s.symbol, ()) if b[0] > minute]
-            if s.price and after:
-                gx = grid_returns(side, s.price, after, st.stops, st.targets, [t - 1 for t in st.times])
-                if any(v is not None for v in gx):
-                    row["gx"] = gx
-                    modelled_days.add(day)
+            if s.weight != 1:
+                row["w"] = s.weight
+            if s.locked:
+                row["lk"] = 1
+            if s.if_cleared != "taken":
+                row["ic"] = s.if_cleared
+            mine = bars.get(s.symbol, ())
+            after = [(b[0], b[2], b[3], b[4]) for b in mine if b[0] > minute]
+            if bars_source is None:
+                pass
+            elif s.unmodelled:
+                row["mn"] = s.unmodelled
+            elif not s.price:
+                row["mn"] = "no signal price"
+            elif not after:
+                row["mn"] = "no minute bars after the signal"
+            else:
+                # PRICE CHECK. The signal price must be near what traded in the signal's minute and the next one with
+                # a bar. A bad feed price would otherwise be modelled as an enormous gain or loss.
+                near = [b for b in mine if minute <= b[0] <= after[0][0]]
+                low, high = min(b[3] for b in near), max(b[2] for b in near)
+                if config.price_check and (s.price < low / config.price_check or s.price > high * config.price_check):
+                    row["mn"] = f"signal price {s.price:g} is far from what traded then ({low:g} to {high:g})"
+                else:
+                    gx = grid_returns(side, s.price, after, st.stops, st.targets, [t - 1 for t in st.times])
+                    if any(v is not None for v in gx):
+                        row["gx"] = gx
+                        modelled_days.add(day)
+                        trail = path(side, s.price, after, st.exit.stop_pct, st.exit.target_pct, st.exit.time - 1, config.replay_step)
+                        if trail:
+                            row["p"] = trail
+                    else:
+                        row["mn"] = "no minute bars between the signal and the time exit"
             if s.id in real:
                 row["real"] = real[s.id]
             rows.append(row)
@@ -76,14 +103,20 @@ def collect(config: Config, log=lambda message: None):
     for st in config.strategies:
         mine = [r for r in rows if config.strategies[r["s"]] is st]
         for rule in st.rules:
-            if mine and rule.column != "price" and rule.column not in columns[st.name]:
-                log(f"strategy {st.name!r}: rule {rule.key!r} tests column {rule.column!r}, which no signal carries")
+            for c in rule.conditions:
+                if mine and c.column != "price" and c.column not in columns[st.name]:
+                    log(f"strategy {st.name!r}: rule {rule.key!r} tests column {c.column!r}, which no signal carries")
         strategies.append(dict(
             name=st.name, side=st.side, notional=st.notional, live=st.live_index, stops=list(st.stops), targets=list(st.targets),
             times=[clock(t) for t in st.times], fee=st.default_fee_pct, spread=st.default_spread_pct,
-            rules=[dict(key=r.key, label=r.label, col=r.column, op=r.op, value=r.value, min=r.min, max=r.max, step=r.step, missing=r.missing, unit=r.unit) for r in st.rules],
+            rules=[dict(key=r.key, label=r.label, conds=[dict(id=c.id, label=c.label, col=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
+                                                              step=c.step, missing=c.missing, unit=c.unit, group=c.group) for c in r.conditions]) for r in st.rules],
             columns=sorted(columns[st.name])))
+    off_tape = sum(1 for r in rows if r.get("mn", "").startswith("signal price"))
+    if off_tape:
+        log(f"{off_tape} signal(s) not modelled: the signal price is far from what traded (see [model] price_check)")
     meta = dict(title=config.title, generated=dt.datetime.now(config.timezone).isoformat(timespec="seconds"), timezone=str(config.timezone),
+                replay_step=config.replay_step, price_check=config.price_check,
                 tax_rate=config.tax_rate, fee_column=config.fee_column, spread_column=config.spread_column, sessions=sorted(by_day),
                 modelled_sessions=sorted(modelled_days), has_bars=bars_source is not None, has_trades=trades_source is not None, version=__version__)
     return dict(meta=meta, strategies=strategies, rows=rows)

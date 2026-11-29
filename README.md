@@ -12,14 +12,26 @@ is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
 ## What the page shows
 
 - **Funnel.** All signals, the count stopped by each rule, and the count taken, as logged and under "what-if".
-- **What-if sliders.** One per rule in your configuration. Move a threshold and the page re-tests every signal in the
-  browser: which would now be taken, which would now be stopped, and the modelled result of each group.
+- **What-if sliders.** One per threshold in your configuration. Move one and the page re-tests every signal in the
+  browser: which would now be taken, which would now be stopped, and the modelled result of each group. A rule can
+  hold several thresholds joined by "and" and "or", such as "(volume and gap) or a small float".
+- **Two-rule grid.** Pick any two sliders and see the after-tax result at every pair of values. Click a cell to move
+  both sliders there.
+- **Exit grid.** The same view over stops and targets.
 - **Modelled exit.** Every signal with minute bars is priced under a grid of stops, targets and closing times. Pick
   another exit and every number on the page follows.
 - **After-tax test.** Gross result, less a share of any gain, less fees. A rule change has to pay for itself after
   costs, not before.
 - **Running result by session**, as logged against what-if, with the same numbers as a table.
+- **Session replay.** One session through the day in five-minute marks: what was open, what had closed, and the
+  running result, with a play button.
 - **Signals table.** Every signal with its measures, outcome, what-if outcome, modelled result and real result.
+  Download what you see as CSV.
+- **A link to the view.** The strategy, sessions, sliders and exit are kept in the page address, so a copied link
+  reopens the same view.
+
+A signal whose logged price is far from what actually traded (a bad feed price) is flagged and left out of the model
+rather than counted as an enormous gain or loss.
 
 ## Try it
 
@@ -57,8 +69,8 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
 ## Status
 
-Version 0.1. The data contract may still change before 1.0. Not yet built: a two-rule grid ("atlas"), replay through
-a session, Parquet input, and rules on text columns.
+Version 0.2. The data contract may still change before 1.0. Not yet built: Parquet input, rules on text columns or on
+the time of day, and re-running a strategy's own pattern detection with other settings.
 
 ## Licence
 

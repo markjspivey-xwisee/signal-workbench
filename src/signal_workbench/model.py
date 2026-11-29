@@ -56,6 +56,49 @@ def grid_returns(side, entry, bars_after, stops, targets, ends):
     return out
 
 
+def path(side, entry, bars_after, stop, target, end, step):
+    """One signal's modelled return through its session under ONE exit, for the session replay.
+
+    Marks fall on every `step` minutes of the day. Before the exit, a mark holds the open position valued at the last
+    minute close before the mark. The last value is the final modelled return, at the first mark at or after the exit.
+
+    Returns [index of the first mark (mark minute // step), [return in basis points at each mark]], or None when no
+    bar exists before `end`.
+    """
+    short = side == "short"
+    if side not in ("short", "long"):
+        raise ValueError("side must be 'short' or 'long'")
+    if entry is None or entry <= 0:
+        return None
+    bars = [b for b in bars_after if b[0] <= end]
+    if not bars:
+        return None
+    sign = -1.0 if short else 1.0
+
+    def bps(px):
+        return round(sign * (px - entry) / entry * 10000)
+    stop_px = None if stop is None else entry * (1 + stop / 100 if short else 1 - stop / 100)
+    target_px = None if target is None else entry * (1 - target / 100 if short else 1 + target / 100)
+    exit_minute, final = bars[-1][0], bps(bars[-1][3])
+    for minute, high, low, _close in bars:              # the stop is checked before the target, as in grid_returns
+        if stop_px is not None and (high >= stop_px if short else low <= stop_px):
+            exit_minute, final = minute, bps(stop_px)
+            break
+        if target_px is not None and (low <= target_px if short else high >= target_px):
+            exit_minute, final = minute, bps(target_px)
+            break
+    first = bars[0][0] // step + 1                      # the first mark after the first bar's minute has started
+    out, i, value, k = [], 0, 0, first
+    while k * step <= exit_minute:
+        while i < len(bars) and bars[i][0] < k * step:
+            value = bps(bars[i][3])
+            i += 1
+        out.append(value)
+        k += 1
+    out.append(final)
+    return [first, out]
+
+
 def after_tax(gross, fees, tax_rate):
     """Gross result, less tax on a gain, less fees. A loss earns no tax credit here: the test is meant to be hard to pass."""
     return gross - max(gross, 0.0) * tax_rate - fees

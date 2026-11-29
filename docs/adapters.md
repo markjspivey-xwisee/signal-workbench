@@ -30,6 +30,10 @@ class RunnerLogSignals:
                              price=record.price, measures={"spread_pct": record.spread, "fee_pct": record.fee})
 ```
 
+`Signal` also takes `weight`, `unmodelled`, `locked` and `if_cleared`; they mean what the columns of the same names
+mean in [data-contract.md](data-contract.md). An adapter is the right place to derive a measure a rule needs, for
+example a ratio your logs only hold as two separate numbers.
+
 ## bars
 
 ```python

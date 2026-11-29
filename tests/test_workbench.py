@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from signal_workbench import cli, config, dataset, sample
-from signal_workbench.model import after_tax, grid_returns
+from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import DataError, parse_time
 
 NY = ZoneInfo("America/New_York")
@@ -37,6 +37,17 @@ class Model(unittest.TestCase):
         with self.assertRaises(ValueError):
             grid_returns("flat", 10.0, [], [None], [None], [800])
 
+    def test_path_marks_the_open_position_then_the_final_result(self):
+        bars = [(601, 10.2, 9.9, 10.1), (604, 10.1, 9.4, 9.5), (606, 9.6, 9.0, 9.2), (612, 12.5, 9.1, 12.0)]
+        # short from 10, stop 20%: marks at 605 (close 9.5), 610 (close 9.2), then the stop inside minute 612
+        self.assertEqual(path("short", 10.0, bars, 20, None, 700, 5), [121, [500, 800, -2000]])
+        # no stop: held to the last bar before the end, and that close is the final value
+        self.assertEqual(path("short", 10.0, bars, None, None, 606, 5), [121, [500, 800]])
+        self.assertEqual(path("long", 10.0, bars, None, 20, 700, 5), [121, [-500, -800, 2000]])
+        self.assertIsNone(path("short", 10.0, bars, None, None, 600, 5))
+        # the last value always equals the grid's return for the same exit
+        self.assertEqual(path("short", 10.0, bars, 20, None, 700, 5)[1][-1], grid_returns("short", 10.0, bars, [20], [None], [700])[0])
+
     def test_after_tax(self):
         self.assertAlmostEqual(after_tax(1000, 100, 0.3), 600)
         self.assertAlmostEqual(after_tax(-1000, 100, 0.3), -1100)
@@ -53,7 +64,40 @@ class Configuration(unittest.TestCase):
 
     def test_rule_passing_and_missing(self):
         rule = config.parse(BASE).strategies[0].rules[0]
-        self.assertTrue(rule.passes(1.0) and not rule.passes(1.01) and rule.passes(None) and rule.passes(3.0, 4.0))
+        one = rule.conditions[0]
+        self.assertEqual(one.id, "spread")
+        self.assertTrue(one.passes(1.0) and not one.passes(1.01) and one.passes(None) and one.passes(3.0, 4.0))
+        self.assertTrue(rule.passes({"spread_pct": 1.0}.get) and not rule.passes({"spread_pct": 2.0}.get))
+        self.assertTrue(rule.passes({"spread_pct": 2.0}.get, {"spread": 2.5}))
+
+    def test_a_rule_with_several_conditions(self):
+        # (rvol >= 3 and gap >= 20) or float < 10
+        raw = json.loads(json.dumps(BASE))
+        raw["strategy"][0]["rule"] = [{"key": "screen", "label": "Screen", "condition": [
+            {"key": "rvol", "column": "rvol", "op": ">=", "value": 3, "min": 0, "max": 10},
+            {"key": "gap", "column": "gap", "op": ">=", "value": 20, "min": 0, "max": 100},
+            {"key": "float", "column": "float", "op": "<", "value": 10, "min": 0, "max": 100, "group": 2, "missing": "fail"}]}]
+        rule = config.parse(raw).strategies[0].rules[0]
+        self.assertEqual([c.id for c in rule.conditions], ["screen.rvol", "screen.gap", "screen.float"])
+        self.assertTrue(rule.passes({"rvol": 4, "gap": 30, "float": 50}.get))
+        self.assertFalse(rule.passes({"rvol": 4, "gap": 10, "float": 50}.get))
+        self.assertTrue(rule.passes({"rvol": 1, "gap": 10, "float": 5}.get))
+        self.assertFalse(rule.passes({"rvol": 1, "gap": 10}.get), "no float figure fails its group")
+        self.assertTrue(rule.passes({"rvol": 4, "gap": 10, "float": 50}.get, {"screen.gap": 5}))
+        both = json.loads(json.dumps(raw)); both["strategy"][0]["rule"][0]["column"] = "x"
+        with self.assertRaisesRegex(config.ConfigError, "not both"):
+            config.parse(both)
+        dotted = json.loads(json.dumps(BASE)); dotted["strategy"][0]["rule"][0]["key"] = "a.b"
+        with self.assertRaisesRegex(config.ConfigError, "dot"):
+            config.parse(dotted)
+
+    def test_model_settings(self):
+        cfg = config.parse(BASE)
+        self.assertEqual((cfg.price_check, cfg.replay_step), (2.0, 5))
+        self.assertEqual(config.parse({**BASE, "model": {"price_check": 0, "replay_step": 15}}).price_check, 0)
+        for bad, text in (({"price_check": 1}, "price_check"), ({"replay_step": 2.5}, "replay_step")):
+            with self.assertRaisesRegex(config.ConfigError, text):
+                config.parse({**BASE, "model": bad})
 
     def test_errors_are_worded(self):
         for change, text in (({"strategy": []}, "at least one"), ({"workbench": {"timezone": "Mars/Base"}}, "time zone"),
@@ -97,7 +141,9 @@ class EndToEnd(unittest.TestCase):
             self.assertIn('"rows":[', page)
             self.assertEqual(len(data["meta"]["sessions"]), 4)
             rows = data["rows"]
-            self.assertTrue(all("gx" in r for r in rows if r.get("px")), "every signal in the sample has bars after it")
+            self.assertTrue(all(("gx" in r) != ("mn" in r) for r in rows), "every signal is modelled or says why not")
+            self.assertTrue(all("p" in r and r["p"][1][-1] == r["gx"][data["strategies"][r["s"]]["live"]] for r in rows if "gx" in r),
+                            "the replay path ends on the configured exit's result")
             taken = [r for r in rows if r["o"] == "taken"]
             self.assertTrue(taken and all("real" in r for r in taken))
             for st in data["strategies"]:
@@ -105,9 +151,30 @@ class EndToEnd(unittest.TestCase):
             # every logged outcome of the sample is consistent with its own rules at their configured values
             for r in rows:
                 st = cfg.strategies[r["s"]]
-                fails = [x.key for x in st.rules if not x.passes(r.get("px") if x.column == "price" else r.get("v", {}).get(x.column))]
+                fails = [x.key for x in st.rules if not x.passes(lambda col: r.get("px") if col == "price" else r.get("v", {}).get(col))]
                 self.assertEqual(r["o"] in st.governed, bool(fails), r)
             self.assertEqual(cli.main(["validate", str(folder / "workbench.toml")]), 0)
+
+    def test_price_check_weight_and_the_what_if_marks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "signals.csv").write_text(
+                "id,time,strategy,symbol,price,outcome,weight,unmodelled,locked,if_cleared,spread_pct\n"
+                "a,2030-01-07T09:31:00,S,AAA,10,taken,0.25,,,,0.5\n"
+                "b,2030-01-07T09:31:00,S,AAA,100,taken,,,,,0.5\n"                   # ten times what traded: a bad feed price
+                "c,2030-01-07T09:31:00,S,AAA,10,spread,,the level was never reached,yes,paused,3\n"
+                "d,2030-01-07T09:31:00,S,BBB,10,taken,,,,,0.5\n", encoding="utf-8")   # no bars for BBB
+            (tmp / "bars.csv").write_text("symbol,time,open,high,low,close,volume\nAAA,2030-01-07T09:31:00,10,10.2,9.9,10,100\n"
+                                          "AAA,2030-01-07T09:32:00,10,10.1,9.0,9.5,100\n", encoding="utf-8")
+            raw = {**BASE, "workbench": {"timezone": "America/New_York"}, "sources": {"signals": "signals.csv", "bars": "bars.csv"}}
+            rows = {r["id"]: r for r in dataset.collect(config.parse(raw, tmp))["rows"]}
+            self.assertEqual(rows["a"]["w"], 0.25)
+            self.assertIn("gx", rows["a"])
+            self.assertTrue("gx" not in rows["b"] and rows["b"]["mn"].startswith("signal price 100 is far"))
+            self.assertEqual((rows["c"]["mn"], rows["c"]["lk"], rows["c"]["ic"]), ("the level was never reached", 1, "paused"))
+            self.assertEqual(rows["d"]["mn"], "no minute bars after the signal")
+            off = dataset.collect(config.parse({**raw, "model": {"price_check": 0}}, tmp))["rows"]
+            self.assertIn("gx", next(r for r in off if r["id"] == "b"))
 
     def test_cli_reports_a_bad_config_without_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
