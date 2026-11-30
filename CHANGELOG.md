@@ -1,5 +1,11 @@
 # Changes
 
+## 0.6.1
+
+- A what-if now says what its total hides. It warns when signals have no result under the chosen exit (they came at or
+  after its closing time) and so drop out of the total, and when newly taken signals carry no spread or fee figure and
+  are charged the default. On the page, in `what_if`, in a proposal's evidence and in the forward ledger.
+
 ## 0.6.0
 
 - Forward ledger: `signal-workbench proposals CONFIG forward`, and a `forward` tool for a connected session. Each

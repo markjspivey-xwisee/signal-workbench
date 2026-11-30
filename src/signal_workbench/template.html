@@ -45,6 +45,8 @@ th[data-sort]{cursor:pointer}
 .plot{position:relative}.plot svg{display:block;width:100%;height:auto}
 .tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:6px 8px;font-size:12px;display:none;min-width:150px;z-index:2}
 .note{font-size:12px;color:var(--muted);margin-top:8px}
+.warn{border:1px solid var(--bad);border-left-width:4px;border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:13px}
+.warn b{display:block;margin-bottom:2px}.warn p{margin:4px 0 0}
 table.heat{width:auto;border-collapse:separate;border-spacing:2px}
 table.heat th,table.heat td{border:0;padding:6px 8px;text-align:right;font-size:12px}
 table.heat td{border-radius:4px;cursor:pointer;min-width:58px;color:var(--ink)}
@@ -66,6 +68,7 @@ table.heat td.none{cursor:default;color:var(--muted)}
   <button id="copy" title="Copy a link that reopens this page with the same strategy, sessions, sliders and exit">Copy link to this view</button>
 </div>
 <div class="tiles" id="tiles"></div>
+<div class="warn" id="warn" role="status" hidden></div>
 <div class="two">
   <div class="card"><h2>What-if</h2><div id="rules"></div>
     <div id="anchorbox" hidden><label class="note" style="display:flex;gap:6px;align-items:flex-start;margin:0"><input type="checkbox" id="anchor"><span>While a rule's sliders are at their configured values, keep each signal's logged decision for that rule</span></label>
@@ -232,6 +235,17 @@ function draw() {
     + tile("After-tax, as logged", money(tl.after), `gross ${money(tl.gross)}, fees ${money(tl.fees)}`, cls(tl.after))
     + tile("After-tax, what-if", money(tw.after), `gross ${money(tw.gross)}, fees ${money(tw.fees)}`, cls(tw.after))
     + (M.has_trades ? tile("Real result", real.length ? money(realSum) : "–", real.length + " of " + logged.length + " taken signals matched", real.length ? cls(realSum) : "") : "");
+  // What the what-if total hides: signals the selected exit cannot apply to, and newly taken signals nobody quoted.
+  const warn = [];
+  const left = wtaken.filter(r => r.gx && r.gx[state.exit] == null && r.gx[st.live] != null);
+  if (left.length) warn.push(`${left.length} of the ${wtaken.length} what-if taken signals have no result under the selected exit: they came at or after its closing time, or no bar followed them before it. They are left out of the totals here, not counted as zero. Under the configured exit those ${left.length} net ${money(total(st, left, st.live).net)}.`);
+  const fresh = wtaken.filter(r => r.o !== "taken" && usd(st, r) != null);
+  for (const [col, word, dflt] of [[M.spread_column, "spread", st.spread], [M.fee_column, "fee", st.fee]]) {
+    const bare = fresh.filter(r => measure(r, col) == null).length;
+    if (bare) warn.push(`${bare} of the ${fresh.length} newly taken signals carry no ${word} figure (${col}), so each is charged the default, ${dflt}%. A signal a rule stopped early was often never quoted: its result here may be before its real ${word}.`);
+  }
+  $("warn").hidden = !warn.length;
+  $("warn").innerHTML = warn.length ? "<b>Read the what-if total with care</b>" + warn.map(w => `<p>${esc(w)}</p>`).join("") : "";
   // signals of this range that today's configured values would decide differently from the log
   const base = Object.fromEntries(st.conds.map(c => [c.id, c.value]));
   let stop = 0, admit = 0;

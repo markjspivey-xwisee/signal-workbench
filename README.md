@@ -78,6 +78,9 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
   signal stopped for a reason that is not a rule in your configuration (no shares to borrow, an unfilled order):
   those stay as logged.
 - A threshold tuned on the same sessions it is scored on will look better than it is. Keep sessions back.
+- Two things flatter a what-if total, and the workbench warns about both. An exit that closes earlier drops every
+  signal that came after its closing time, so the total covers fewer signals. A signal a rule stopped early was often
+  never quoted, so it has no spread or fee figure and is charged the default (zero unless you set one in `[costs]`).
 
 ## Status
 

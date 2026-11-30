@@ -102,6 +102,29 @@ def check_values(st: Strategy, values):
     return out
 
 
+def warnings(config: Config, st: Strategy, logged, taken, index):
+    """What a what-if total hides, in plain sentences. `logged` are the signals taken as logged, `taken` those taken in
+    the what-if, `index` the exit they are scored under.
+
+    Two things make a total look better than it is: signals an exit cannot apply to drop out of it, and signals a
+    rule stopped before anyone quoted them carry no spread or fee, so they are charged the default."""
+    out = []
+    left = [r for r in taken if "gx" in r and r["gx"][index] is None and r["gx"][st.live_index] is not None]
+    if left:
+        was = total(config, st, left)
+        out.append(f"{len(left)} of the {len(taken)} signals taken in the what-if have no result under this exit: they came at or after its "
+                   f"closing time, or no bar followed them before it. They are left out of the proposed total, not counted as zero. Under the "
+                   f"configured exit those {len(left)} net {was['net']:+,.2f}, so compare like with like before believing the difference.")
+    before = {id(r) for r in logged}
+    new = [r for r in taken if id(r) not in before and "gx" in r and r["gx"][index] is not None]
+    for column, word, default in ((config.spread_column, "spread", st.default_spread_pct), (config.fee_column, "fee", st.default_fee_pct)):
+        bare = [r for r in new if measure(r, column) is None]
+        if bare:
+            out.append(f"{len(bare)} of the {len(new)} newly taken signals carry no {word} figure ({column}), so each is charged the default, "
+                       f"{default:g}%. A signal a rule stopped early was often never quoted: its result here may be before its real {word}.")
+    return out
+
+
 def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True):
     """Score a set of threshold changes (and optionally another exit) against the log.
 
@@ -120,6 +143,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
     for day in sorted({r["d"] for r in rows}):
         a, b = total(config, st, [r for r in was if r["d"] == day]), total(config, st, [r for r in now if r["d"] == day], index)
         sessions.append(dict(session=day, as_logged_net=a["net"], proposed_net=b["net"]))
+    warn = warnings(config, st, was, now, index)
     moved = {}
     for r, o in after:
         if o != r["o"]:
@@ -133,5 +157,6 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 newly_stopped=sum(1 for r, o in after if o != "taken" and r["o"] == "taken"), changed=moved,
                 sessions_better=sum(1 for s in sessions if s["proposed_net"] > s["as_logged_net"] + 0.005),
                 sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), **({"by_session": sessions} if by_session else {}),
+                **({"warnings": warn} if warn else {}),
                 after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",
                 caution="Scored on the same sessions the change was chosen from. This is a model on minute bars, not an account.")

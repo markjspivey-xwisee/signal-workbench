@@ -54,6 +54,10 @@ approved value into live trading stays a separate, deliberate step of your own.
 Read the evidence the way you would read a salesman's chart: the change was chosen by looking at the same sessions
 it is scored on. Every answer the server gives says so.
 
+A `what_if` answer, and the evidence of a proposal, carries a `warnings` list when the total hides something: signals
+left out because the chosen exit closes before they came, or newly taken signals with no spread or fee figure, charged
+the default. A result with warnings is not yet a finding. `proposals list` prints them under the proposal.
+
 ### The forward ledger
 
 The only fair test of a change is the sessions that came after it was chosen:

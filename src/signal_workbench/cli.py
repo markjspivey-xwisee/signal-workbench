@@ -90,6 +90,8 @@ def main(argv=None):
                 for d in found:
                     s = proposals.summary(d)
                     print(f"{s['id']}  {s['status']:9}  {s['strategy']}: {s['changes'] or ''} {s['exit'] or ''}  after-tax {s['after_tax_as_logged']} -> {s['after_tax_proposed']}  by {s['by']}")
+                    for w in s.get("warnings", ()):
+                        print(f"    warning: {w}")
                 if not found:
                     print("no proposals")
                 return 0
@@ -106,6 +108,8 @@ def main(argv=None):
                         p = e[name]
                         print(f"    {title:26} {p['sessions']:3} session(s)  after-tax difference {usd(p['difference'])}  per session {usd(p['difference_per_session'])}"
                               f"  better {p['sessions_better']}, worse {p['sessions_worse']}")
+                        for w in p.get("warnings", ()):
+                            print(f"        warning: {w}")
                 print("Difference = the change against the log, after tax. It falls to zero once your own system adopts the change." if found else "no approved changes")
                 return 0
             if not args.id:

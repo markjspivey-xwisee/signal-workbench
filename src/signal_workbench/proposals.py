@@ -136,7 +136,8 @@ def forward(base: Config, data):
             n_s, diff = ev["sessions_scored"], round(ev["proposed"]["after_tax"] - ev["as_logged"]["after_tax"], 2)
             row[name] = dict(sessions=n_s, as_logged_after_tax=ev["as_logged"]["after_tax"], with_change_after_tax=ev["proposed"]["after_tax"],
                              difference=diff, difference_per_session=round(diff / n_s, 2) if n_s else None, sessions_better=ev["sessions_better"],
-                             sessions_worse=ev["sessions_worse"], newly_taken=ev["newly_taken"], newly_stopped=ev["newly_stopped"])
+                             sessions_worse=ev["sessions_worse"], newly_taken=ev["newly_taken"], newly_stopped=ev["newly_stopped"],
+                             **({"warnings": ev["warnings"]} if ev.get("warnings") else {}))
         out.append(row)
     return dict(approved=out, reading="`seen` is the sessions the change was chosen from; `since` is every session after them, which nobody had looked at "
                 "when it was approved. A change that helped in `seen` and not in `since` was fitted to the past. Both compare the log with the change; "
@@ -149,4 +150,5 @@ def summary(doc):
     a, p = (e.get("as_logged") or {}).get("after_tax"), (e.get("proposed") or {}).get("after_tax")
     return dict(id=doc["id"], status=doc["status"], strategy=doc.get("strategy"), by=doc.get("by"), created=doc.get("created"), changes=doc.get("changes"),
                 exit=doc.get("exit"), reason=doc.get("reason"), after_tax_as_logged=a, after_tax_proposed=p,
-                sessions_scored=e.get("sessions_scored"), sessions_better=e.get("sessions_better"), sessions_worse=e.get("sessions_worse"))
+                sessions_scored=e.get("sessions_scored"), sessions_better=e.get("sessions_better"), sessions_worse=e.get("sessions_worse"),
+                **({"warnings": e["warnings"]} if e.get("warnings") else {}))

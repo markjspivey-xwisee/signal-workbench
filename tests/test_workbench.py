@@ -316,6 +316,32 @@ class WhatIf(unittest.TestCase):
         self.assertEqual(whatif.outcome(st, {"s": 0, "px": 5.0, "v": {"fee_pct": 0.5}, "o": "spread"}, {"spread": 4}), "spread")
         self.assertEqual(whatif.outcome(st, {**base, "o": "taken"}, hold=False), "spread", "without holding, today's value decides")
 
+    def test_warns_about_what_a_total_hides(self):
+        st = self.cfg.strategy("Gap fade")
+        self.assertNotIn("warnings", whatif.evaluate(self.cfg, self.data, "Gap fade"), "nothing changed: nothing to warn about")
+        early = whatif.exit_index(st, {"time": "13:00"})
+        n = len(st.stops) * len(st.targets) * len(st.times)
+        full, cut = [100] * n, [None if i == early else 100 for i in range(n)]
+        quoted = {"spread_pct": 0.5, "fee_pct": 0.2}
+        logged = [{"s": 0, "o": "taken", "gx": full, "v": quoted}, {"s": 0, "o": "taken", "gx": cut, "v": quoted}]
+        new = [{"s": 0, "o": "spread", "gx": full, "v": {"fee_pct": 0.2}}, {"s": 0, "o": "spread", "gx": full, "v": {}},
+               {"s": 0, "o": "spread", "gx": full, "v": quoted}, {"s": 0, "o": "spread", "mn": "no bars", "v": {}}]
+        self.assertEqual(whatif.warnings(self.cfg, st, logged, logged, st.live_index), [])
+        left = whatif.warnings(self.cfg, st, logged, logged, early)
+        self.assertEqual(len(left), 1)
+        self.assertIn("1 of the 2 signals taken in the what-if have no result under this exit", left[0])
+        costs = whatif.warnings(self.cfg, st, logged, logged + new, st.live_index)
+        self.assertEqual(len(costs), 2)
+        self.assertIn("2 of the 3 newly taken signals carry no spread figure (spread_pct)", costs[0])
+        self.assertIn("1 of the 3 newly taken signals carry no fee figure (fee_pct)", costs[1])
+        # on the sample: every taken signal that loses its result under the earlier close is counted, and the total leaves it out
+        e = whatif.evaluate(self.cfg, self.data, "Gap fade", exit={"time": "13:00"})
+        gone = [r for r in self.data["rows"] if r["s"] == self.cfg.strategies.index(st) and r["o"] == "taken" and "gx" in r
+                and r["gx"][early] is None and r["gx"][st.live_index] is not None]
+        self.assertTrue(gone, "the sample has signals after 13:00")
+        self.assertIn(f"{len(gone)} of the", e["warnings"][0])
+        self.assertEqual(e["proposed"]["modelled"], e["as_logged"]["modelled"] - len(gone))
+
     def test_bad_requests_are_worded(self):
         for values, exit, text in (({"nope": 1}, None, "no threshold"), ({"spread": 99}, None, "outside the range"), ({"spread": "1"}, None, "expected a number"),
                                    (None, {"stop_pct": 33}, "not in the strategy's exit grid"), (None, {"stop": 10}, "unknown key")):
