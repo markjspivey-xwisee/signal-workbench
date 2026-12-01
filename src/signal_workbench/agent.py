@@ -157,7 +157,8 @@ class Workbench:
         cfg, data = self.fresh()
         out = dict(title=cfg.title, generated=data["meta"]["generated"], timezone=str(cfg.timezone), sessions=dict(count=len(data["meta"]["sessions"]),
                    first=(data["meta"]["sessions"] or [None])[0], last=(data["meta"]["sessions"] or [None])[-1]), tax_rate=cfg.tax_rate,
-                   money="gross is after the spread; net = gross less fees; after_tax = gross, less tax_rate of a positive gross, less fees",
+                   money="gross is after the spread; net = gross less fees; after_tax = gross, less tax_rate of a positive gross, less fees; max_drawdown is the "
+                         "largest fall of the running net total from an earlier high; cvar_95 is the average net of the worst twentieth of the sessions",
                    approved_changes_in_force=list(cfg.applied), strategies=[])
         if cfg.account is not None:
             out["account"] = account.report(cfg, data)
@@ -172,7 +173,7 @@ class Workbench:
                 counts[r["o"]] = counts.get(r["o"], 0) + 1
             out["strategies"].append(dict(
                 name=st.name, side=st.side, notional=st.notional, signals=len(rows), outcomes=dict(sorted(counts.items(), key=lambda kv: -kv[1])),
-                not_modelled=sum(1 for r in rows if "mn" in r), as_logged=whatif.total(cfg, st, [r for r in rows if r["o"] == "taken"]),
+                not_modelled=sum(1 for r in rows if "mn" in r), as_logged=whatif.evaluate(cfg, self.full, st.name, by_session=False, held_back="include")["as_logged"],
                 exit=dict(stop_pct=st.exit.stop_pct, target_pct=st.exit.target_pct, time=config_mod.clock(st.exit.time)),
                 exit_grid=dict(stops=list(st.stops), targets=list(st.targets), times=[config_mod.clock(t) for t in st.times]),
                 rules=[dict(key=r.key, label=r.label, thresholds=[dict(name=c.id, label=c.label, column=c.column, op=c.op, value=c.value, min=c.min, max=c.max,

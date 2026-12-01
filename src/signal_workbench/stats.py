@@ -117,6 +117,27 @@ def numbers(sessions, tax_rate, resamples=RESAMPLES, seed=SEED):
     return out
 
 
+def risk(nets):
+    """How bad it got, from the net result of each session in time order.
+
+    max_drawdown    the largest fall of the running total from an earlier high, as a positive number
+    worst_session   the lowest single session
+    cvar_95         the average of the worst twentieth of the sessions (at least one): the tail, not the typical day
+    tail_sessions   how many sessions that average covers"""
+    if not nets:
+        return dict(max_drawdown=0.0, worst_session=None, cvar_95=None, tail_sessions=0)
+    running = peak = drawdown = 0.0
+    for v in nets:
+        running += v
+        if running > peak:
+            peak = running
+        if peak - running > drawdown:
+            drawdown = peak - running
+    k = max(1, -(-len(nets) // 20))
+    worst = sorted(nets)[:k]
+    return dict(max_drawdown=drawdown, worst_session=worst[0], cvar_95=add(worst) / k, tail_sessions=k)
+
+
 def inv_normal(p):
     """The standard normal value below which a share `p` of draws fall (Acklam's rational approximation, good to about
     nine digits). Written out rather than taken from the statistics module so the page can use the very same steps."""

@@ -230,6 +230,16 @@ function verdictNumbers(sessions, rate, resamples = 2000, seed = 20300107) {
   out.verdict = changed < 5 || out.effective_breadth < 5 ? "insufficient_data" : out.low > 0 ? "better" : out.high < 0 ? "worse" : "noise";
   return out;
 }
+// How bad it got, from the net result of each session in time order: the largest fall of the running total from an
+// earlier high, the worst session, and the average of the worst twentieth of the sessions (at least one).
+function riskNumbers(nets) {
+  if (!nets.length) return {max_drawdown: 0, worst_session: null, cvar_95: null, tail_sessions: 0};
+  let running = 0, peak = 0, drawdown = 0;
+  for (const v of nets) { running += v; if (running > peak) peak = running; if (peak - running > drawdown) drawdown = peak - running; }
+  const k = Math.max(1, Math.ceil(nets.length / 20)), worst = [...nets].sort((a, b) => a - b).slice(0, k);
+  let sum = 0; for (const v of worst) sum += v;
+  return {max_drawdown: drawdown, worst_session: worst[0], cvar_95: sum / k, tail_sessions: k};
+}
 // The standard normal value below which a share p of draws fall (Acklam), and the largest of n such draws on average:
 // what the best of n settings shows when none of them does anything.
 function invNormal(p) {
@@ -318,12 +328,17 @@ function draw() {
   const tl = total(st, logged, st.live), tw = total(st, wtaken);     // as logged is always the configured exit: what was traded
   const real = logged.filter(r => r.real != null), realSum = real.reduce((a, r) => a + r.real, 0);
   const unmodelled = rows.filter(r => r.mn).length;
+  // Beside each total, how bad it got on the way: from the net result of every session in the range, in order.
+  const rdays = [...new Set(rows.map(r => r.d))].sort();
+  const nets = (set, exit) => rdays.map(d => total(st, set.filter(r => r.d === d), exit).net);
+  const risk = state.risk = {a: riskNumbers(nets(logged, st.live)), b: riskNumbers(nets(wtaken))};
+  const riskLine = k => k.tail_sessions ? `<br>max drawdown ${money(-k.max_drawdown)}<br><span title="The average net result of the worst twentieth of the sessions, at least one: the tail, not the typical day">worst ${k.tail_sessions === 1 ? "session" : k.tail_sessions + " sessions, average"} ${money(k.cvar_95)}</span>` : "";
   const tile = (k, n, h, c) => `<div class="tile"><div class="k">${k}</div><div class="n ${c || ""}">${n}</div><div class="h">${h}</div></div>`;
   $("tiles").innerHTML = tile("Signals", rows.length, (state.from === state.to ? state.from : state.from + " to " + state.to) + (unmodelled ? `; ${unmodelled} not modelled` : ""))
     + tile("Taken, as logged", logged.length, tl.priced + " with a modelled result")
     + tile("Taken, what-if", wtaken.length, (wtaken.length - logged.length >= 0 ? "+" : "") + (wtaken.length - logged.length) + " against as logged")
-    + tile("After-tax, as logged", money(tl.after), `gross ${money(tl.gross)}, fees ${money(tl.fees)}`, cls(tl.after))
-    + tile("After-tax, what-if", money(tw.after), `gross ${money(tw.gross)}, fees ${money(tw.fees)}`, cls(tw.after))
+    + tile("After-tax, as logged", money(tl.after), `gross ${money(tl.gross)}, fees ${money(tl.fees)}` + riskLine(risk.a), cls(tl.after))
+    + tile("After-tax, what-if", money(tw.after), `gross ${money(tw.gross)}, fees ${money(tw.fees)}` + riskLine(risk.b), cls(tw.after))
     + (M.has_trades ? tile("Real result", real.length ? money(realSum) : "–", real.length + " of " + logged.length + " taken signals matched", real.length ? cls(realSum) : "") : "");
   // What the what-if total hides: signals the selected exit cannot apply to, and newly taken signals nobody quoted.
   const warn = [];

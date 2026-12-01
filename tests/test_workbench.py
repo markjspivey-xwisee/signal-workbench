@@ -107,6 +107,16 @@ class RealOrNoise(unittest.TestCase):
         v = stats.numbers([(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, -100.0, 0.0)] * 5, 0.3)
         self.assertEqual(v["difference"], 0.0)
 
+    def test_drawdown_and_the_tail(self):
+        # running total: 100, 50, -50, 150, 120: the deepest fall is from 100 to -50
+        self.assertEqual(stats.risk([100.0, -50.0, -100.0, 200.0, -30.0]), dict(max_drawdown=150.0, worst_session=-100.0, cvar_95=-100.0, tail_sessions=1))
+        self.assertEqual(stats.risk([10.0, 20.0, 30.0])["max_drawdown"], 0.0)
+        self.assertEqual(stats.risk([-10.0, -20.0])["max_drawdown"], 30.0, "a fall from the start counts")
+        many = stats.risk([float(i) for i in range(-30, 30)])        # 60 sessions: the tail is the worst three
+        self.assertEqual((many["tail_sessions"], many["cvar_95"], many["worst_session"]), (3, -29.0, -30.0))
+        self.assertEqual([stats.risk([1.0] * n)["tail_sessions"] for n in (1, 20, 21, 40, 41)], [1, 1, 2, 2, 3])
+        self.assertEqual(stats.risk([]), dict(max_drawdown=0.0, worst_session=None, cvar_95=None, tail_sessions=0))
+
     def test_the_luck_of_choosing(self):
         for p in (0.001, 0.02, 0.3, 0.5, 0.9, 0.975, 0.9999):
             self.assertAlmostEqual(stats.inv_normal(p), statistics.NormalDist().inv_cdf(p), places=7)
@@ -481,6 +491,11 @@ class WhatIf(unittest.TestCase):
             was, now = [r for r in rows if r["o"] == "taken"], [r for r in rows if whatif.outcome(st, r, values) == "taken"]
             pairs = whatif.paired(self.cfg, st, was, now, whatif.exit_index(st, exit), sorted({r["d"] for r in rows}))
             self.assertEqual(got["v"], stats.numbers(pairs, self.cfg.tax_rate), name)
+            nets = [[p[0] - p[1] for p in pairs], [p[2] - p[3] for p in pairs]]
+            self.assertEqual(run_page(page, "[state.risk.a, state.risk.b]", view), [stats.risk(n) for n in nets], name)
+            for key, n in zip(("as_logged", "proposed"), nets):
+                self.assertEqual((want[key]["max_drawdown"], want[key]["cvar_95"], want[key]["tail_sessions"]),
+                                 (round(stats.risk(n)["max_drawdown"], 2), round(stats.risk(n)["cvar_95"], 2), 1))
         self.assertEqual(run_page(page, "state.tried.size", view), 1)
         self.assertEqual(run_page(page, "state.tried.size"), 0, "the configured setting is not counted")
 
@@ -865,6 +880,7 @@ class AgentServer(unittest.TestCase):
         self.assertFalse({"approve", "decide", "apply", "order", "trade"} & set(names), "no tool decides or acts")
         text = lambda i: json.loads(by_id[i]["result"]["content"][0]["text"])
         self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout"])
+        self.assertTrue(all({"after_tax", "max_drawdown", "cvar_95", "worst_session"} <= set(s["as_logged"]) for s in text(3)["strategies"]))
         self.assertIn("momentum.gap", [t["name"] for r in text(3)["strategies"][1]["rules"] for t in r["thresholds"]])
         self.assertTrue(0 < text(4)["returned"] <= 3 and all(s["outcome"] == "taken" for s in text(4)["signals"]))
         self.assertGreater(text(5)["newly_taken"], 0)

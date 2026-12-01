@@ -196,6 +196,14 @@ off to test all history at today's values.
   close before the mark, and a closed one at its final result.
 - After-tax total = gross, less `tax_rate` of a positive gross, less fees.
 
+Beside each total, how bad it got on the way, from the net result (after spread and fees) of every session in order:
+
+- **Max drawdown**: the largest fall of the running total from an earlier high. A total that only ever rose has none.
+- **The tail** (`cvar_95`): the average net result of the worst twentieth of the sessions, and at least one session.
+  With twenty sessions or fewer it is simply the worst session; `tail_sessions` says how many it covers.
+
+Two settings with the same total are not the same if one of them got there through a hole twice as deep.
+
 ## Account limits
 
 A what-if scores each signal by itself. An account does not work that way: a daily loss limit stops the day, and a

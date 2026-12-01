@@ -260,6 +260,9 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
         if o != r["o"]:
             key = f"{r['o']} -> {o}"
             moved[key] = moved.get(key, 0) + 1
+    was_total, now_total = total(config, st, was), total(config, st, now, index)
+    for totals, nets in ((was_total, [p[0] - p[1] for p in pairs]), (now_total, [p[2] - p[3] for p in pairs])):
+        totals.update({k: v if v is None or k == "tail_sessions" else round(v, 2) for k, v in stats.risk(nets).items()})
     extra = {}
     if config.account is not None:
         from . import account                                 # here, not at the top: account.py reads this module
@@ -267,7 +270,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
     return dict(strategy=st.name, values=values, exit_index=index, exit=dict(stop_pct=st.stops[index // (len(st.targets) * len(st.times))],
                                                            target_pct=st.targets[index // len(st.times) % len(st.targets)], time=clock(st.times[index % len(st.times)])),
                 sessions_scored=len(sessions), first=sessions[0]["session"] if sessions else None, last=sessions[-1]["session"] if sessions else None,
-                as_logged=total(config, st, was), proposed=total(config, st, now, index),
+                as_logged=was_total, proposed=now_total,
                 newly_taken=sum(1 for r, o in after if o == "taken" and r["o"] != "taken"),
                 newly_stopped=sum(1 for r, o in after if o != "taken" and r["o"] == "taken"), changed=moved,
                 sessions_better=sum(1 for s in sessions if s["proposed_net"] > s["as_logged_net"] + 0.005),
@@ -277,4 +280,6 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 **({"held_back": dict(sessions=len(kept_back), first=kept_back[0], last=kept_back[-1], note="These sessions are kept out of every what-if. They are "
                                       "scored once, separately, when a change is proposed, and that score goes to the person deciding.")} if kept_back else {}),
                 after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",
+                risk_rule="From the net result of each session: max_drawdown is the largest fall of the running total from an earlier high; cvar_95 is the "
+                          "average of the worst twentieth of the sessions (tail_sessions of them, at least one).",
                 caution="Scored on the same sessions the change was chosen from. This is a model on minute bars, not an account.")
