@@ -36,8 +36,10 @@ INSTRUCTIONS = (
     "needs data can take up to a minute while minute bars are read; later calls are immediate. You cannot change anything here. To "
     "suggest a change, call `propose` with a plain reason; a person approves or rejects it at the command line.")
 NUMBER, TEXT = {"type": "number"}, {"type": "string"}
-EXIT = {"type": "object", "description": "Another exit from the strategy's exit grid (see `summary`). A key left out keeps the configured value; null means none.",
-        "properties": {"stop_pct": {"type": ["number", "null"]}, "target_pct": {"type": ["number", "null"]}, "time": {"type": "string", "description": "HH:MM"}},
+EXIT = {"type": "object", "description": "Another exit from the strategy's exit grid (see `summary`). A key left out keeps the configured value; null means none. "
+                                         "A strategy that closes by the clock takes `time`; one that closes after a hold takes `hold_minutes` instead.",
+        "properties": {"stop_pct": {"type": ["number", "null"]}, "target_pct": {"type": ["number", "null"]}, "time": {"type": "string", "description": "HH:MM"},
+                       "hold_minutes": {"type": "number", "description": "minutes a position is held"}},
         "additionalProperties": False}
 VALUES = {"type": "object", "description": "Thresholds to change, by name as `summary` lists them, e.g. {\"spread\": 1.5, \"momentum.gap\": 10}. A threshold "
                                            "on the column \"time\" (unit \"clock\") is minutes after midnight; you may send it as \"HH:MM\".",
@@ -46,10 +48,13 @@ TOOLS = [
     dict(name="summary", description="The strategies with their rules, thresholds (name, value, allowed range), exit and exit grid; the sessions covered; "
                                      "and for each strategy the count of signals by outcome and the as-logged modelled result. Reading a rule: a signal "
                                      "passes a threshold when `column op value`; thresholds of a rule with the same `group` must all pass, and the rule "
-                                     "passes when any one group passes; `missing` says whether a signal with no figure in the column passes or fails.",
+                                     "passes when any one group passes; `missing` says whether a signal with no figure in the column passes or fails. "
+                                     "`exit_model` says how the stop behaves: `fixed` from the entry price, `trailing` from the best price since entry, or a "
+                                     "model of the owner's own. An exit closes by the clock (`time`) or after a hold (`hold_minutes`).",
          inputSchema={"type": "object", "properties": {}, "additionalProperties": False}),
     dict(name="signals", description="Signals as rows: session, time, symbol, price, measures, outcome as logged, modelled net dollars under the configured exit, "
-                                     "real result, and why a signal is not modelled. Filter and page; at most 200 rows a call. Optional fields: `real_result` "
+                                     "real result, and why a signal is not modelled. Filter and page; at most 200 rows a call. Optional fields: `position` (signals "
+                                     "sharing it are legs of one position: a scaled entry, or the two sides of a pair), `real_result` "
                                      "(what a taken signal really made, in dollars), `weight` (share of the strategy's notional, when not 1), `locked` (stopped "
                                      "for something no rule measures, so no threshold change lets it through), `if_cleared` (the outcome a what-if gives it "
                                      "instead of taken), `not_modelled_because`.",
@@ -180,8 +185,8 @@ class Workbench:
             out["strategies"].append(dict(
                 name=st.name, side=st.side, notional=st.notional, signals=len(rows), outcomes=dict(sorted(counts.items(), key=lambda kv: -kv[1])),
                 not_modelled=sum(1 for r in rows if "mn" in r), as_logged=whatif.evaluate(cfg, self.full, st.name, by_session=False, held_back="include")["as_logged"],
-                exit=dict(stop_pct=st.exit.stop_pct, target_pct=st.exit.target_pct, time=config_mod.clock(st.exit.time)),
-                exit_grid=dict(stops=list(st.stops), targets=list(st.targets), times=[config_mod.clock(t) for t in st.times]),
+                exit=st.exit_dict(), exit_model=st.exit_model,
+                exit_grid={"stops": list(st.stops), "targets": list(st.targets), "holds" if st.time_kind == "hold" else "times": [st.time_text(t) for t in st.times]},
                 rules=[dict(key=r.key, label=r.label, thresholds=[dict(name=c.id, label=c.label, column=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
                                                                        step=c.step, unit=c.unit, group=c.group, missing=c.missing) for c in r.conditions]) for r in st.rules]))
         return out
@@ -207,7 +212,7 @@ class Workbench:
             one = whatif.total(cfg, st, [r])
             row = dict(id=r["id"], strategy=st.name, session=r["d"], time=r["t"], symbol=r["sym"], side=r["side"], price=r.get("px"), outcome=r["o"],
                        measures=r.get("v") or {}, modelled_net=one["net"] if one["modelled"] else None)
-            for key, name in (("real", "real_result"), ("mn", "not_modelled_because"), ("det", "detail"), ("w", "weight"), ("ic", "if_cleared")):
+            for key, name in (("real", "real_result"), ("mn", "not_modelled_because"), ("det", "detail"), ("w", "weight"), ("ic", "if_cleared"), ("pos", "position")):
                 if key in r:
                     row[name] = r[key]
             if r.get("lk"):

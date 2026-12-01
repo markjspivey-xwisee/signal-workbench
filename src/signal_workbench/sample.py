@@ -13,8 +13,9 @@ from .config import load
 CONFIG = '''# Synthetic example. Every number in the CSV files beside this one is made up.
 [workbench]
 title = "Sample workbench (synthetic data)"
-strategies = ["strategies/*.jsonld"]   # each file there holds one more strategy; .toml files work too
+strategies = ["strategies/*.jsonld", "strategies/*.toml"]   # each file there holds one more strategy
 timezone = "America/New_York"
+session_rollover = "17:00"   # the evening belongs to the next session date: "Evening ladder" trades then
 notional = 1000          # modelled position per signal, in dollars
 tax_rate = 0.30          # share of a gain set aside in the after-tax test
 
@@ -100,6 +101,48 @@ BREAKOUT = {
 }
 
 
+# A strategy of another shape, as a TOML file of its own. Written to strategies/evening-ladder.toml.
+LADDER = '''# Synthetic example of a strategy shaped differently from the other two:
+#   - long, and entered in three legs that share a position (the signals' "position" and "weight" columns);
+#   - protected by a stop that follows the price, not one fixed at the entry;
+#   - closed after a hold, not at a clock time;
+#   - traded in the evening, which belongs to the next session date ([workbench] session_rollover).
+name = "Evening ladder"
+side = "long"
+notional = 1500              # the whole position; each leg carries its share in the weight column
+
+[exit]
+model = "trailing"           # the stop is measured from the best price since entry
+stop_pct = 3
+hold_minutes = 90            # each leg is closed 90 minutes after it was entered,
+time = "23:30"               # and none is held past this
+
+[exit_grid]
+stops = [1.5, 3, 5]
+holds = [30, 90, 180]
+
+[[rule]]
+key = "range"
+label = "Minimum range so far"
+column = "range_pct"
+op = ">="
+value = 2.0
+min = 0
+max = 8
+step = 0.25
+unit = "%"
+
+[[rule]]
+key = "late"
+label = "No new legs after"
+column = "time"              # the signal's own time of day
+op = "<="
+value = "21:30"
+min = "19:00"
+max = "23:00"
+'''
+
+
 def write_ontology(folder):
     """Copy the vocabulary and the JSON-LD context for strategy files into a folder. Returns the paths written."""
     folder = Path(folder)
@@ -113,16 +156,21 @@ def write_ontology(folder):
 OTHER = ("no_shares", "unfilled", "risk_hold")
 
 
-def _symbols(rnd, n):
+def _symbols(rnd, n, first="Z"):
     out = set()
     while len(out) < n:
-        out.add("Z" + "".join(rnd.choice("ABCDEFGHJKLMNPQRSTUVWXY") for _ in range(3)))     # made-up tickers
+        out.add(first + "".join(rnd.choice("ABCDEFGHJKLMNPQRSTUVWXY") for _ in range(3)))     # made-up tickers
     return sorted(out)
 
 
-def _walk(rnd, start, drift, vol):
+def _when(day, minute):
+    """A session date and a minute of it as a timestamp. A negative minute is the evening before."""
+    return (dt.datetime.combine(day, dt.time()) + dt.timedelta(minutes=minute)).isoformat(timespec="seconds")
+
+
+def _walk(rnd, start, drift, vol, first=9 * 60 + 30, last=16 * 60):
     price, bars = start, []
-    for minute in range(9 * 60 + 30, 16 * 60):
+    for minute in range(first, last):
         o = price
         price = max(0.05, price * (1 + drift + rnd.gauss(0, vol)))
         h, l = max(o, price) * (1 + abs(rnd.gauss(0, vol / 2))), min(o, price) * (1 - abs(rnd.gauss(0, vol / 2)))
@@ -134,10 +182,12 @@ def write(folder, seed=7, sessions=20):
     folder = Path(folder)
     (folder / "bars").mkdir(parents=True, exist_ok=True)
     rnd = random.Random(seed)
-    fills = random.Random(seed + 1000)                     # a stream of its own, so the signals of a seed stay what they were
+    fills = random.Random(seed + 1000)                     # streams of their own, so the signals of a seed stay what they were
+    evening = random.Random(seed + 2000)
     (folder / "workbench.toml").write_text(CONFIG, encoding="utf-8")
     (folder / "strategies").mkdir(exist_ok=True)
     (folder / "strategies" / "breakout.jsonld").write_text(json.dumps(BREAKOUT, indent=2) + "\n", encoding="utf-8")
+    (folder / "strategies" / "evening-ladder.toml").write_text(LADDER, encoding="utf-8")
     write_ontology(folder / "strategies")[0].unlink()      # the context sits beside the strategy file; the vocabulary is not needed there
     rules = {s.name: s.rules for s in load(folder / "workbench.toml").strategies}     # the sample obeys its own configuration
     day, days = dt.date(2030, 1, 7), []
@@ -146,8 +196,29 @@ def write(folder, seed=7, sessions=20):
             days.append(day)
         day += dt.timedelta(days=1)
     signals, trades, n = [], [], 0
+    blank = dict(spread_pct="", fee_pct="", rvol="", gap_pct="", float_m="", range_pct="", weight="", position="")
     for day in days:
         book = {}
+        # "Evening ladder": 18:00 to midnight of the evening before, three legs a position, each leg a signal of its own
+        for sym in _symbols(evening, evening.randint(2, 3), "Y"):
+            book[sym] = _walk(evening, round(evening.lognormvariate(2.5, 0.5), 2), 0.00012 + evening.gauss(0, 0.0003), evening.uniform(0.002, 0.006), -360, 0)
+            i, measured = evening.randrange(20, 150), round(evening.lognormvariate(1.0, 0.5), 2)
+            position = f"L{day.strftime('%m%d')}-{sym}"
+            for step, weight in ((0, 0.5), (evening.randint(8, 20), 0.3), (evening.randint(25, 60), 0.2)):
+                minute, price = book[sym][i + step][0], book[sym][i + step][4]
+                v = dict(price=price, time=minute, range_pct=round(measured + step / 30, 2), spread_pct=round(evening.lognormvariate(-1.6, 0.5), 2),
+                         fee_pct=round(evening.uniform(0.02, 0.08), 2))
+                outcome = next((r.key for r in rules["Evening ladder"] if not r.passes(v.get)), None) or ("taken" if evening.random() < 0.85 else "unfilled")
+                n += 1
+                sid = f"s{n:04d}"
+                signals.append(dict(blank, id=sid, time=_when(day, minute), strategy="Evening ladder", symbol=sym, price=price, outcome=outcome,
+                                    detail="" if outcome != "unfilled" else "synthetic reason outside the rules", spread_pct=v["spread_pct"], fee_pct=v["fee_pct"],
+                                    range_pct=v["range_pct"], weight=weight, position=position))
+                if outcome == "taken" and evening.random() >= 0.05:
+                    qty = max(1, int(1500 * weight / price))
+                    out = min(len(book[sym]) - 1, i + step + evening.randint(25, 95))
+                    trades.append(dict(signal_id=sid, quantity=qty, entry_price=round(price * (1 + evening.gauss(0, 0.001)), 4), exit_price=book[sym][out][4],
+                                       fees=round(qty * 0.005 + 1, 2), entry_time=_when(day, minute + evening.choice((0, 0, 1))), exit_time=_when(day, book[sym][out][0])))
         for sym in _symbols(rnd, rnd.randint(8, 14)):
             strategy = "Gap fade" if rnd.random() < 0.6 else "Breakout"
             start = round(rnd.lognormvariate(1.2, 0.8) + 0.4, 2)
@@ -170,8 +241,7 @@ def write(folder, seed=7, sessions=20):
                     detail = detail or ("" if outcome == "taken" else "synthetic reason outside the rules")
                 n += 1
                 sid = f"s{n:04d}"
-                stamp = dt.datetime.combine(day, dt.time(minute // 60, minute % 60))
-                signals.append(dict(id=sid, time=stamp.isoformat(timespec="seconds"), strategy=strategy, symbol=sym, price=logged, outcome=outcome, detail=detail,
+                signals.append(dict(blank, id=sid, time=_when(day, minute), strategy=strategy, symbol=sym, price=logged, outcome=outcome, detail=detail,
                                     spread_pct=v["spread_pct"], fee_pct=v.get("fee_pct", ""), rvol=v["rvol"], gap_pct=v["gap_pct"], float_m=v["float_m"]))
                 if outcome == "taken":
                     qty = max(1, int(1000 / price))
@@ -179,19 +249,19 @@ def write(folder, seed=7, sessions=20):
                     out = min(len(book[sym]) - 1, i + rnd.randint(30, 200))
                     exit_px = round(book[sym][out][4], 4)
                     late = fills.choice((0, 0, 0, 1, 1, 2))            # minutes between the signal and the fill
-                    at = lambda m: dt.datetime.combine(day, dt.time(m // 60, m % 60)).isoformat(timespec="seconds")
                     if fills.random() >= 0.06:                         # a few taken signals were never filled: they have no trade row
                         trades.append(dict(signal_id=sid, quantity=qty, entry_price=entry, exit_price=exit_px, fees=round(qty * 0.005 + 1, 2),
-                                           entry_time=at(min(959, minute + late)), exit_time=at(book[sym][out][0])))
+                                           entry_time=_when(day, min(959, minute + late)), exit_time=_when(day, book[sym][out][0])))
         with open(folder / "bars" / f"{day.isoformat()}.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(("symbol", "time", "open", "high", "low", "close", "volume"))
             for sym, bars in book.items():
                 for minute, o, h, l, c, vol in bars:
-                    w.writerow((sym, f"{day.isoformat()}T{minute // 60:02d}:{minute % 60:02d}:00", o, h, l, c, vol))
+                    w.writerow((sym, _when(day, minute), o, h, l, c, vol))
     for name, rows in (("signals.csv", signals), ("trades.csv", trades)):
         with open(folder / name, "w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w = csv.DictWriter(fh, fieldnames=["id", "time", "strategy", "symbol", "price", "outcome", "detail", "position", "weight", "spread_pct", "fee_pct", "rvol",
+                                               "gap_pct", "float_m", "range_pct"] if name == "signals.csv" else list(rows[0]))
             w.writeheader()
             w.writerows(rows)
     return folder

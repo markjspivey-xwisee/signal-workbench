@@ -68,7 +68,12 @@ def triples(config: Config, data, base=DEFAULT_BASE):
             add(ex, SW + "stopPct", st.exit.stop_pct)
         if st.exit.target_pct is not None:
             add(ex, SW + "targetPct", st.exit.target_pct)
-        add(ex, SW + "time", Lit(clock(st.exit.time) + ":00", XSD + "time"))
+        add(ex, SW + "exitModel", st.exit_model)
+        if st.time_kind == "hold":
+            add(ex, SW + "holdMinutes", st.exit.time)
+        clock_exit = st.latest if st.time_kind == "hold" else st.exit.time
+        if clock_exit is not None:
+            add(ex, SW + "time", Lit(clock(clock_exit) + ":00", XSD + "time"))
         for n, rule in enumerate(st.rules, start=1):
             r = s + "/rule/" + _slug(rule.key)
             rule_iri[-1][rule.key] = r
@@ -122,6 +127,8 @@ def triples(config: Config, data, base=DEFAULT_BASE):
             add(g, SW + "detail", row["det"])
         if "w" in row:
             add(g, SW + "weight", row["w"])
+        if "pos" in row:
+            add(g, SW + "position", row["pos"])
         if row.get("lk"):
             add(g, SW + "locked", True)
         if "ic" in row:

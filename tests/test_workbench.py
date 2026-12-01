@@ -1,4 +1,5 @@
 """Run with:  python -m unittest discover -s tests   (from the project folder, with src on PYTHONPATH or the package installed)"""
+import collections
 import datetime as dt
 import json
 import tempfile
@@ -18,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 from signal_workbench import account, agent, cli, config, dataset, gaps, graph, proposals, sample, stats, trials, whatif
+from signal_workbench import model
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
 
@@ -182,7 +184,7 @@ class ModelAgainstReal(unittest.TestCase):
             self.assertEqual((out["signals_taken"], out["compared"]), (len(mine), sum(1 for r in mine if "gap" in r)))
             self.assertAlmostEqual(out["modelled_net"], whatif.total(cfg, cfg.strategy("Gap fade"), [r for r in mine if "gap" in r])["net"], delta=0.5)
             both = gaps.buckets(cfg, data)
-            self.assertAlmostEqual(both["gap"], out["gap"] + gaps.buckets(cfg, data, "Breakout")["gap"], places=2)
+            self.assertAlmostEqual(both["gap"], sum(gaps.buckets(cfg, data, st.name)["gap"] for st in cfg.strategies), places=2)
             self.assertEqual(gaps.buckets(cfg, data, "Gap fade", first="2031-01-01")["compared"], 0)
             with self.assertRaisesRegex(config.ConfigError, "no strategy named"):
                 gaps.buckets(cfg, data, "Nope")
@@ -276,6 +278,138 @@ class Model(unittest.TestCase):
     def test_after_tax(self):
         self.assertAlmostEqual(after_tax(1000, 100, 0.3), 600)
         self.assertAlmostEqual(after_tax(-1000, 100, 0.3), -1100)
+
+
+def flat_exit(side, entry, bars_after, stops, targets, ends):
+    """An exit model of the test's own: every position closes flat in the first minute after the signal."""
+    size = len(stops) * len(targets) * len(ends)
+    return ([0] * size, [bars_after[0][0]] * size) if bars_after else ([None] * size, [None] * size)
+
+
+class AnyStrategyShape(unittest.TestCase):
+    """The contract of docs/strategies.md: sides, legs, exit styles and session clocks are data, not code."""
+
+    def test_a_trailing_stop_follows_the_price(self):
+        bars = [(601, 10.5, 10.0, 10.4), (602, 11.0, 10.8, 10.9), (603, 10.9, 10.3, 10.4), (604, 10.6, 10.2, 10.5)]
+        # long from 10, trailing 5%: the stop stands at 9.50, then 9.975, then 10.45, and the third minute trades through it
+        self.assertEqual(model.trailing_levels("long", 10.0, bars, 5), [9.5, 9.975, 10.45, 10.45])
+        self.assertEqual(model.trailing_exits("long", 10.0, bars, [5, None], [None], [604]), ([450, 500], [603, 604]))
+        self.assertEqual(model.grid_exits("long", 10.0, bars, [5, None], [None], [604]), ([500, 500], [604, 604]), "a fixed stop at 9.50 is never touched")
+        # the target still comes first when it is touched earlier; inside one minute the stop wins
+        self.assertEqual(model.trailing_exits("long", 10.0, bars, [5], [8], [604]), ([800], [602]))
+        short = [(601, 10.0, 9.5, 9.6), (602, 9.9, 9.0, 9.1), (603, 9.6, 9.1, 9.5)]
+        self.assertEqual(model.trailing_exits("short", 10.0, short, [5], [None], [603]), ([550], [603]), "short: 5% above the low of 9.00 is 9.45")
+        self.assertEqual(model.trailing_exits("long", 0, bars, [5], [None], [604]), ([None], [None]))
+        self.assertEqual(model.path("long", 10.0, bars, 5, None, 604, 1, model="trailing")[1][-1], 450)
+
+    def test_an_exit_after_a_hold_and_one_of_your_own(self):
+        raw = json.loads(json.dumps(BASE))
+        raw["strategy"][0]["exit"] = {"model": "trailing", "stop_pct": 3, "hold_minutes": 30, "time": "15:00"}
+        raw["strategy"][0]["exit_grid"] = {"holds": [10, 60]}
+        st = config.parse(raw).strategies[0]
+        self.assertEqual((st.exit_model, st.time_kind, st.times, st.exit.time, st.latest), ("trailing", "hold", (10.0, 30.0, 60.0), 30.0, 900))
+        self.assertEqual(st.ends(600), [609, 629, 659])
+        self.assertEqual(st.ends(880), [889, 899, 899], "never held past the clock time")
+        self.assertEqual(st.exit_dict(), {"stop_pct": 3.0, "target_pct": None, "hold_minutes": 30.0})
+        self.assertEqual(whatif.exit_index(st, {"hold_minutes": 60}), st.live_index + 1)
+        for exit, text in (({"time": "14:00"}, "give hold_minutes, not time"), ({"hold_minutes": 45}, "not in the strategy's exit grid"), ({"hold_minutes": "soon"}, "whole number of minutes")):
+            with self.assertRaisesRegex(config.ConfigError, text):
+                whatif.exit_index(st, exit)
+        clocked = config.parse(BASE).strategies[0]
+        with self.assertRaisesRegex(config.ConfigError, "give time, not hold_minutes"):
+            whatif.exit_index(clocked, {"hold_minutes": 30})
+        for change, text in (({"exit": {"hold_minutes": 30}, "exit_grid": {"times": ["11:00"]}}, "use 'holds'"), ({"exit": {"time": "15:55"}, "exit_grid": {"holds": [30]}}, "use 'times'"),
+                             ({"exit": {"hold_minutes": 2.5}}, "whole numbers of minutes"), ({"exit": {"time": "15:55", "model": "magic"}}, "exit model")):
+            bad = json.loads(json.dumps(BASE)); bad["strategy"][0].update(change)
+            with self.assertRaisesRegex(config.ConfigError, text):
+                config.parse(bad)
+        # an approved exit of a hold strategy is read back from approved.json
+        (after,), notes = config.apply_entries((st,), [{"id": "p-1", "strategy": "S", "exit": {"stop_pct": None, "target_pct": None, "hold_minutes": 60}}])
+        self.assertEqual(after.exit, config.Exit(None, None, 60.0))
+        self.assertTrue(notes[0].endswith("exit stop None, target None, hold 60.0"), notes)
+        # your own exit model, named in the configuration
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "signals.csv").write_text("id,time,strategy,symbol,price,outcome\na,2030-01-07T09:31:00,S,AAA,10,taken\n", encoding="utf-8")
+            (tmp / "bars.csv").write_text("symbol,time,high,low,close\nAAA,2030-01-07T09:32:00,12,9,11\nAAA,2030-01-07T09:33:00,12,9,11\n", encoding="utf-8")
+            own = json.loads(json.dumps(BASE)); own["strategy"][0]["exit"]["model"] = "test_workbench:flat_exit"
+            own.update(workbench={"timezone": "America/New_York"}, sources={"signals": "signals.csv", "bars": "bars.csv"})
+            (row,) = dataset.collect(config.parse(own, tmp))["rows"]
+            self.assertEqual((row["gx"], row["xm"], row["p"]), ([0, 0], [572, 572], [115, [0]]))
+            own["strategy"][0]["exit"]["model"] = "test_workbench:no_such"
+            with self.assertRaisesRegex(ValueError, "cannot load the exit model"):
+                dataset.collect(config.parse(own, tmp))
+
+    def test_clock_times_follow_the_session(self):
+        raw = json.loads(json.dumps(BASE))
+        raw["workbench"] = {"timezone": "America/New_York", "session_rollover": "17:00"}
+        raw["strategy"][0]["exit"] = {"time": "23:30"}
+        raw["strategy"][0]["exit_grid"] = {"times": ["20:00", "09:00"]}
+        raw["strategy"][0]["rule"].append({"key": "late", "column": "time", "op": "<=", "value": "21:30"})
+        cfg = config.parse(raw)
+        st = cfg.strategies[0]
+        self.assertEqual((st.exit.time, st.times), (-30.0, (-240.0, -30.0, 540.0)), "the evening comes before the morning of its session")
+        self.assertEqual(st.exit_dict(), {"stop_pct": None, "target_pct": None, "time": "23:30"})
+        self.assertEqual(whatif.exit_index(st, {"time": "20:00"}), 0)
+        late = st.rules[1].conditions[0]
+        self.assertEqual((late.value, late.min, late.max), (-150.0, -270.0, -30.0))
+        self.assertEqual(whatif.check_values(st, {"late": "22:00"}), {"late": -120.0})
+        self.assertEqual(config.session_minute(1290, None), 1290)
+        row = {"s": 0, "px": 5.0, "m": cfg.session(dt.datetime(2030, 1, 6, 21, 45, tzinfo=NY))[1], "v": {"spread_pct": 0.5}, "o": "late"}
+        self.assertEqual((row["m"], whatif.outcome(st, row), whatif.outcome(st, row, {"late": -120.0})), (-135, "late", "taken"))
+
+    def test_the_sample_proves_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = sample.write(Path(tmp) / "p", seed=5, sessions=6)
+            cfg = config.load(folder / "workbench.toml")
+            st = cfg.strategy("Evening ladder")
+            self.assertEqual((st.side, st.exit_model, st.time_kind, st.latest, cfg.rollover, st.rollover), ("long", "trailing", "hold", -30, 1020, 1020))
+            data = dataset.collect(cfg)
+            mine = [r for r in data["rows"] if cfg.strategies[r["s"]] is st]
+            legs = collections.Counter(r["pos"] for r in mine)
+            self.assertTrue(legs and set(legs.values()) == {3}, "three legs a position")
+            for pos in legs:
+                self.assertEqual(sorted(r.get("w", 1) for r in mine if r["pos"] == pos), [0.2, 0.3, 0.5])
+                self.assertEqual(len({(r["d"], r["sym"]) for r in mine if r["pos"] == pos}), 1)
+            self.assertTrue(all(-360 <= r["m"] < 0 for r in mine), "the evening before, in its own session")
+            self.assertTrue(all("pos" not in r and r["m"] > 0 for r in data["rows"] if cfg.strategies[r["s"]] is not st))
+            modelled = [r for r in mine if "gx" in r]
+            self.assertTrue(modelled and {r["o"] for r in mine} >= {"taken", "range"})
+            for r in modelled:
+                for i, m in enumerate(r["xm"]):
+                    self.assertTrue(r["m"] < m <= min(r["m"] + st.times[i % 3] - 1, -31), (r["m"], m))
+                self.assertEqual(r["p"][1][-1], r["gx"][st.live_index])
+            self.assertTrue(any(r["gx"][whatif.exit_index(st, {"stop_pct": 1.5})] != r["gx"][whatif.exit_index(st, {"stop_pct": None})] for r in modelled), "the trailing stop bites")
+            e = whatif.evaluate(cfg, data, "Evening ladder", {"range": 1.0, "late": "22:30"}, {"hold_minutes": 180, "stop_pct": 5})
+            self.assertEqual(e["exit"], {"stop_pct": 5.0, "target_pct": None, "hold_minutes": 180.0})
+            self.assertGreater(e["newly_taken"], 0)
+            names = {x["setting"] for x in whatif.sensitivity(cfg, data, "Evening ladder")["ranking"]}
+            self.assertEqual(names, {"range", "late", "exit.stop_pct", "exit.hold_minutes"})
+            # legs of one position count once against the cap on open positions
+            taken = [r for r in mine if r["o"] == "taken" and "gx" in r]
+            one = config.parse({**BASE, "account": {"max_positions": 1}})
+            kept, skipped, _ = account.replay(cfg.__class__(**{**cfg.__dict__, "account": one.account}), taken)
+            self.assertTrue(any(sum(1 for r in kept if r["pos"] == pos) > 1 for pos in legs), "a second leg joins its open position")
+            doc = proposals.submit(cfg, data, "Evening ladder", None, {"hold_minutes": 30}, "shorter hold")
+            proposals.decide(cfg, doc["id"], True, "me")
+            self.assertEqual(config.load(folder / "workbench.toml").strategy("Evening ladder").exit.time, 30.0)
+            if NODE:
+                days = data["meta"]["sessions"]
+                view = dict(s="Evening ladder", vals={"range": 1.0, "late": -90}, exit=whatif.exit_index(st, {"hold_minutes": 180, "stop_pct": 5}), **{"from": days[0], "to": days[-1]})
+                got = run_page(dataset.render(data), "(() => { const st = S[state.s], rows = inRange(); return {v: state.verdict, now: total(st, rows.filter(r => r._w === 'taken')), kind: st.time_kind, "
+                               "exits: ELEMENTS.exits.innerHTML, sens: state.sens.map(e => e.setting).sort()}; })()", view)
+                self.assertEqual((round(got["now"]["after"], 2), got["now"]["priced"], round(got["v"]["difference"], 2)),
+                                 (e["proposed"]["after_tax"], e["proposed"]["modelled"], e["real_or_noise"]["difference_after_tax"]))
+                self.assertEqual((got["kind"], got["sens"]), ("hold", sorted(names)))
+                self.assertTrue("Hold for" in got["exits"] and "Trailing stop" in got["exits"] and "180 minutes" in got["exits"])
+
+    def test_a_jsonld_strategy_of_that_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "s.jsonld").write_text(json.dumps({"@type": "Strategy", "name": "J", "side": "long", "exit": {"model": "trailing", "stopPct": 3, "holdMinutes": 45},
+                                                            "exitGrid": {"holds": [15]}}), encoding="utf-8")
+            st = config.parse({"workbench": {"strategies": "s.jsonld"}, "sources": {"signals": "signals.csv"}}, tmp).strategies[0]
+            self.assertEqual((st.exit_model, st.time_kind, st.times, st.latest), ("trailing", "hold", (15.0, 45.0), None))
+            self.assertEqual(st.ends(600), [614, 644])
 
 
 class Configuration(unittest.TestCase):
@@ -377,7 +511,7 @@ class EndToEnd(unittest.TestCase):
             # every logged outcome of the sample is consistent with its own rules at their configured values
             for r in rows:
                 st = cfg.strategies[r["s"]]
-                fails = [x.key for x in st.rules if not x.passes(lambda col: r.get("px") if col == "price" else r.get("v", {}).get(col))]
+                fails = [x.key for x in st.rules if not x.passes(lambda col: whatif.measure(r, col))]
                 self.assertEqual(r["o"] in st.governed, bool(fails), r)
             self.assertEqual(cli.main(["validate", str(folder / "workbench.toml")]), 0)
 
@@ -460,13 +594,15 @@ class Graph(unittest.TestCase):
             folder = sample.write(Path(tmp) / "p", seed=3, sessions=2)
             self.assertTrue((folder / "strategies" / "breakout.jsonld").exists() and (folder / "strategies" / "context.jsonld").exists())
             cfg = config.load(folder / "workbench.toml")
-            self.assertEqual([s.name for s in cfg.strategies], ["Gap fade", "Breakout"])
+            self.assertEqual([s.name for s in cfg.strategies], ["Gap fade", "Breakout", "Evening ladder"])
             data = dataset.collect(cfg)
             g = graph.triples(cfg, data, "urn:t:")
             typed = lambda cls: {s for s, p, o in g if p == graph.TYPE and o == graph.SW + cls}
             self.assertEqual(len(typed("Signal")), len(data["rows"]))
-            self.assertEqual(len(typed("Strategy")), 2)
-            self.assertEqual(len(typed("Condition")), 3 + 3 + 1)
+            self.assertEqual(len(typed("Strategy")), 3)
+            self.assertEqual(len(typed("Condition")), 3 + 3 + 1 + 2)
+            self.assertIn(("urn:t:strategy/Evening-ladder/exit", graph.SW + "holdMinutes", 90.0), g)
+            self.assertTrue(any(p == graph.SW + "position" for s, p, o in g))
             # a signal stopped by a rule points at that rule's node
             stopped = next(r for r in data["rows"] if r["o"] == "momentum")
             self.assertIn(("urn:t:signal/" + stopped["id"], graph.SW + "outcome", "urn:t:strategy/Breakout/rule/momentum"), g)
@@ -696,7 +832,8 @@ class WhatIf(unittest.TestCase):
         for r in self.data["rows"]:
             if "gx" in r:
                 st = self.cfg.strategies[r["s"]]
-                self.assertTrue(all((g is None) == (m is None) and (m is None or r["m"] < m < st.times[i % len(st.times)]) for i, (g, m) in enumerate(zip(r["gx"], r["xm"]))))
+                ends = st.ends(r["m"])
+                self.assertTrue(all((g is None) == (m is None) and (m is None or r["m"] < m <= ends[i % len(ends)]) for i, (g, m) in enumerate(zip(r["gx"], r["xm"]))))
 
     @needs_node
     def test_the_page_replays_the_account_the_same_way(self):
@@ -939,7 +1076,9 @@ class AgentServer(unittest.TestCase):
         self.assertEqual(names, ["summary", "signals", "what_if", "sensitivity", "model_vs_real", "propose", "proposals", "forward"])
         self.assertFalse({"approve", "decide", "apply", "order", "trade"} & set(names), "no tool decides or acts")
         text = lambda i: json.loads(by_id[i]["result"]["content"][0]["text"])
-        self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout"])
+        self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout", "Evening ladder"])
+        ladder = text(3)["strategies"][2]
+        self.assertEqual((ladder["exit"], ladder["exit_model"], ladder["exit_grid"]["holds"]), ({"stop_pct": 3.0, "target_pct": None, "hold_minutes": 90.0}, "trailing", [30.0, 90.0, 180.0]))
         self.assertTrue(all({"after_tax", "max_drawdown", "cvar_95", "worst_session"} <= set(s["as_logged"]) for s in text(3)["strategies"]))
         self.assertIn("momentum.gap", [t["name"] for r in text(3)["strategies"][1]["rules"] for t in r["thresholds"]])
         self.assertTrue(0 < text(4)["returned"] <= 3 and all(s["outcome"] == "taken" for s in text(4)["signals"]))

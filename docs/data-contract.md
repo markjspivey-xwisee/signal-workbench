@@ -1,4 +1,4 @@
-# Data contract (version 0.6)
+# Data contract (version 0.7)
 
 Three tables and one configuration file. The built-in readers take CSV (plain or `.gz`); an adapter can produce the
 same tables from anything else.
@@ -10,7 +10,8 @@ same tables from anything else.
 - A time with no zone is read in `[workbench] timezone`.
 - A bar's time is the **start** of its minute.
 - Each timestamp belongs to a session date: its local calendar date. Set `[workbench] session_rollover = "21:00"`
-  if your market's day starts the evening before; times from then on belong to the next date.
+  if your market's day starts the evening before; times from then on belong to the next date. Clock times in a
+  strategy (the exit time, a threshold on the time of day) are read on the same clock.
 
 ## signals
 
@@ -27,6 +28,7 @@ One row per signal: each time your system decided something about a symbol.
 | `side` | no | `short` or `long`; defaults to the strategy's side |
 | `detail` | no | free text shown in the table |
 | `weight` | no | share of the strategy's notional this signal stands for; default 1. A ladder of four legs can carry 0.1, 0.2, 0.3, 0.4 |
+| `position` | no | signals that share a value are legs of one position: a scaled entry, or the two sides of a pair. See [strategies.md](strategies.md) |
 | `unmodelled` | no | a reason this signal could not have been traded at its price (say, a limit level never reached). It is shown and the signal is not modelled |
 | `locked` | no | `yes` when the signal was stopped for something no rule measures. No slider lets it through |
 | `if_cleared` | no | the outcome a what-if gives the signal once it passes every rule; default `taken`. Use it for sessions when the strategy was not trading yet (`paused`) |
@@ -91,10 +93,11 @@ path = "trades.csv"
 name = "Gap fade"
 side = "short"
 # notional = 500               # overrides [workbench] notional
-  [strategy.exit]              # the exit as you trade it
+  [strategy.exit]              # the exit as you trade it: every form it can take is in strategies.md
+  # model = "trailing"         # the stop follows the best price since entry; default "fixed" at the entry price
   stop_pct = 20                # percent against the position; leave out for none
   target_pct = 30              # percent in its favour; leave out for none
-  time = "15:55"               # required: the latest a position is held
+  time = "15:55"               # the latest a position is held. Or hold_minutes = 45, to close after a hold
   [strategy.exit_grid]         # the other exits to price every signal under
   stops = [10, 20, 40]
   targets = [10, 20, 30]
@@ -193,7 +196,8 @@ off to test all history at today's values.
 ## How a signal is scored
 
 - Entry at `price`. Stop checked before target on each later minute. Otherwise closed at the last minute close
-  before the exit time.
+  before the exit time, or at the end of the hold. A trailing stop, a hold, and an exit model of your own are
+  described in [strategies.md](strategies.md).
 - Dollars = return x notional x weight, less spread once, less the fee.
 - The session replay follows the exit as configured: at each mark an open position is valued at the last minute
   close before the mark, and a closed one at its final result.

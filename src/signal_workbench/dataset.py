@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__, gaps
 from .config import Config, clock
-from .model import grid_exits, path
+from .model import exit_model, trail
 from .sources import cached, make
 
 MARKER = "/*__WORKBENCH_DATA__*/null"
@@ -93,6 +93,7 @@ def _collect(config: Config, log):
     if held:
         log(f"held back: the last {len(held)} session(s), {held[0]} to {held[-1]}, are kept out of every what-if" if len(held) < len(by_day)
             else f"held back: [model] hold_back = {config.hold_back} covers every session, so no what-if can be scored")
+    exits = {st.name: exit_model(st.exit_model) for st in config.strategies}
     rows, columns, modelled_days = [], collections.defaultdict(set), set()
     for day in sorted(by_day):
         items = sorted(by_day[day], key=lambda x: (x[0], x[1].id))
@@ -114,6 +115,8 @@ def _collect(config: Config, log):
                 row["lk"] = 1
             if s.if_cleared != "taken":
                 row["ic"] = s.if_cleared
+            if getattr(s, "position", ""):
+                row["pos"] = s.position
             mine = bars.get(s.symbol, ())
             after = [(b[0], b[2], b[3], b[4]) for b in mine if b[0] > minute]
             if bars_source is None:
@@ -132,13 +135,15 @@ def _collect(config: Config, log):
                 if config.price_check and (s.price < low / config.price_check or s.price > high * config.price_check):
                     row["mn"] = f"signal price {s.price:g} is far from what traded then ({low:g} to {high:g})"
                 else:
-                    gx, xm = grid_exits(side, s.price, after, st.stops, st.targets, [t - 1 for t in st.times])
+                    gx, xm = exits[st.name](side, s.price, after, st.stops, st.targets, st.ends(minute))
+                    if len(gx) != len(st.stops) * len(st.targets) * len(st.times) or len(xm) != len(gx):
+                        raise ValueError(f"strategy {st.name!r}: the exit model {st.exit_model!r} must return two lists of one value per stop x target x time")
                     if any(v is not None for v in gx):
-                        row["gx"], row["xm"] = gx, xm
+                        row["gx"], row["xm"] = list(gx), list(xm)
                         modelled_days.add(day)
-                        trail = path(side, s.price, after, st.exit.stop_pct, st.exit.target_pct, st.exit.time - 1, config.replay_step)
-                        if trail:
-                            row["p"] = trail
+                        marks = trail(side, s.price, after, xm[st.live_index], gx[st.live_index], config.replay_step)
+                        if marks:
+                            row["p"] = marks
                     else:
                         row["mn"] = "no minute bars between the signal and the time exit"
             if s.id in real:
@@ -168,7 +173,8 @@ def _collect(config: Config, log):
                     log(f"strategy {st.name!r}: rule {rule.key!r} tests column {c.column!r}, which no signal carries")
         strategies.append(dict(
             name=st.name, side=st.side, notional=st.notional, live=st.live_index, stops=list(st.stops), targets=list(st.targets),
-            times=[clock(t) for t in st.times], fee=st.default_fee_pct, spread=st.default_spread_pct,
+            times=[st.time_text(t) for t in st.times], time_kind=st.time_kind, exit_model=st.exit_model, latest=None if st.latest is None else clock(st.latest),
+            fee=st.default_fee_pct, spread=st.default_spread_pct,
             rules=[dict(key=r.key, label=r.label, conds=[dict(id=c.id, label=c.label, col=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
                                                               step=c.step, missing=c.missing, unit=c.unit, group=c.group) for c in r.conditions]) for r in st.rules],
             columns=sorted(columns[st.name])))

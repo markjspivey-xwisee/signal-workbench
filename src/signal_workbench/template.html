@@ -275,6 +275,11 @@ function verdictText(v) {
   const up = v.verdict === "better";
   return [`Likely ${up ? "better" : "worse"}, on these sessions`, `The after-tax difference is ${money(v.difference)}, and ${range}: all ${up ? "above" : "below"} zero. ${differ}. A change picked by looking at these same sessions still flatters itself.`];
 }
+// How a strategy's exit is worded: a stop fixed at the entry or trailing the best price; closed by the clock or after a hold.
+const stopWord = st => st.exit_model === "trailing" ? "Trailing stop" : "Stop";
+const timeWord = st => st.time_kind === "hold" ? "Hold for" : "Close at";
+const timeText = (st, v) => st.time_kind === "hold" ? v + " minutes" : v;
+const closing = (st, v) => st.time_kind === "hold" ? `held for ${v} minutes` : `closing at ${v}`;
 function exitIndex(st, a, b, c) { return (a * st.targets.length + b) * st.times.length + c; }
 function exitParts(st, i) { return [Math.floor(i / (st.targets.length * st.times.length)), Math.floor(i / st.times.length) % st.targets.length, i % st.times.length]; }
 function resetStrategy() {
@@ -303,9 +308,11 @@ function drawControls() {
   }).join("") : `<div class="note">This strategy has no rules in the configuration.</div>`;
   const [a, b, c] = exitParts(st, state.exit);
   const opt = (list, sel, f) => list.map((v, i) => `<option value="${i}"${i === sel ? " selected" : ""}>${esc(f(v))}</option>`).join("");
-  $("exits").innerHTML = `<div><label for="xs">Stop</label><select id="xs">${opt(st.stops, a, v => v == null ? "none" : v + "% against")}</select></div>
+  $("exits").innerHTML = `<div><label for="xs">${stopWord(st)}</label><select id="xs">${opt(st.stops, a, v => v == null ? "none" : v + (st.exit_model === "trailing" ? "% from the best price" : "% against"))}</select></div>
     <div><label for="xt">Target</label><select id="xt">${opt(st.targets, b, v => v == null ? "none" : v + "% in favour")}</select></div>
-    <div><label for="xe">Close at</label><select id="xe">${opt(st.times, c, v => v)}</select></div>`;
+    <div><label for="xe">${timeWord(st)}</label><select id="xe">${opt(st.times, c, v => timeText(st, v))}</select></div>`
+    + (st.time_kind === "hold" && st.latest ? `<div class="note" style="grid-column:1/-1;margin:0">No position is held past ${esc(st.latest)}.</div>` : "")
+    + (!["fixed", "trailing"].includes(st.exit_model) ? `<div class="note" style="grid-column:1/-1;margin:0">Exits are priced by this strategy's own exit model (${esc(st.exit_model)}).</div>` : "");
   const outs = [...new Set(ROWS.filter(r => r.s === state.s).map(r => r.o))].sort();
   $("fo").innerHTML = `<option value="">Any outcome</option>` + outs.map(o => `<option value="${esc(o)}"${o === state.fo ? " selected" : ""}>${esc(label(st, o))}</option>`).join("");
   const dayOption = sel => DAYS.map(d => `<option value="${d}"${d === sel ? " selected" : ""}>${d}${HELD.includes(d) ? " (held back)" : ""}</option>`).join("");
@@ -392,7 +399,7 @@ function draw() {
   drawExitGrid(st, wtaken);
   drawReplay(st);
   drawSignals(st, rows);
-  $("foot").textContent = `One modelled position is ${money(st.notional)} per signal (times the signal's weight, where it has one), entered at the signal price. Stop is checked before target inside a minute. After-tax = gross, less ${Math.round(M.tax_rate * 100)}% of a gain, less fees. This is a model, not an account statement.`;
+  $("foot").textContent = `One modelled position is ${money(st.notional)} per signal (times the signal's weight, where it has one), entered at the signal price. Signals that share a position are its legs. Stop is checked before target inside a minute. After-tax = gross, less ${Math.round(M.tax_rate * 100)}% of a gain, less fees. This is a model, not an account statement.`;
   saveHash();
 }
 
@@ -464,7 +471,8 @@ function sensitivity(st, rows) {
   for (const rule of st.rules) for (const c of rule.conds)
     list.push(entry(c.id, rule.conds.length === 1 ? c.label : rule.label + ": " + c.label, v => amount(v, c.unit), c.value, state.vals[c.id],
       sweep(c.min, c.max, c.step, state.vals[c.id]).map(v => [v, {...state.vals, [c.id]: v}, state.exit])));
-  [["exit.stop_pct", "Stop", st.stops, v => v == null ? "none" : v + "%"], ["exit.target_pct", "Target", st.targets, v => v == null ? "none" : v + "%"], ["exit.time", "Close at", st.times, v => v]].forEach(([name, label, grid, show], n) => {
+  [["exit.stop_pct", stopWord(st), st.stops, v => v == null ? "none" : v + "%"], ["exit.target_pct", "Target", st.targets, v => v == null ? "none" : v + "%"],
+    [st.time_kind === "hold" ? "exit.hold_minutes" : "exit.time", timeWord(st), st.times, v => timeText(st, v)]].forEach(([name, label, grid, show], n) => {
     if (grid.length > 1) list.push(entry(name, label, show, grid[liveParts[n]], grid[parts[n]], grid.map((v, i) => { const p = [...parts]; p[n] = i; return [v, state.vals, exitIndex(st, ...p)]; })));
   });
   return list.sort((a, b) => b.moves - a.moves);
@@ -573,11 +581,11 @@ function drawExitGrid(st, taken) {
   const cells = st.stops.map((_s, a) => st.targets.map((_t, b) => total(st, taken, exitIndex(st, a, b, c0))));
   const max = Math.max(0, ...cells.flat().map(t => Math.abs(t.after)));
   const name = (v, word) => v == null ? "none" : v + "%";
-  $("xgrid").innerHTML = `<thead><tr><th>Stop ↓ &nbsp; Target →</th>${st.targets.map(v => `<th>${name(v)}</th>`).join("")}</tr></thead><tbody>`
+  $("xgrid").innerHTML = `<thead><tr><th>${stopWord(st)} ↓ &nbsp; Target →</th>${st.targets.map(v => `<th>${name(v)}</th>`).join("")}</tr></thead><tbody>`
     + cells.map((row, a) => `<tr><th>${name(st.stops[a])}</th>` + row.map((t, b) => `<td tabindex="0" data-xa="${a}" data-xb="${b}" class="${a === a0 && b === b0 ? "now" : ""}" style="background:${heat(t.priced ? t.after : null, max)}"
-      title="Stop ${name(st.stops[a])}, target ${name(st.targets[b])}, close at ${st.times[c0]}: after-tax ${money(t.after)} over ${t.priced} modelled signals">${t.priced ? money(t.after) : "–"}</td>`).join("") + "</tr>").join("") + "</tbody>";
+      title="${stopWord(st)} ${name(st.stops[a])}, target ${name(st.targets[b])}, ${closing(st, st.times[c0])}: after-tax ${money(t.after)} over ${t.priced} modelled signals">${t.priced ? money(t.after) : "–"}</td>`).join("") + "</tr>").join("") + "</tbody>";
   const [la, lb] = exitParts(st, st.live);
-  $("xnote").textContent = `After-tax result of the what-if taken signals under each stop and target, closing at ${st.times[c0]}. Configured: stop ${name(st.stops[la])}, target ${name(st.targets[lb])}. Click a cell to select that exit. The best cell of a grid flatters itself: it was picked after the fact.`;
+  $("xnote").textContent = `After-tax result of the what-if taken signals under each stop and target, ${closing(st, st.times[c0])}. Configured: stop ${name(st.stops[la])}, target ${name(st.targets[lb])}. Click a cell to select that exit. The best cell of a grid flatters itself: it was picked after the fact.`;
 }
 
 // Session replay: the modelled result of one session through the day, under the CONFIGURED exit.
@@ -641,15 +649,15 @@ function drawSignals(st, rows) {
       return `<tr><td>${r.d} ${r.t}</td><td>${esc(r.sym)}</td><td class="r">${r.px == null ? "" : num(r.px)}</td>${cols.map(c => `<td class="r">${num(measure(r, c))}</td>`).join("")}
         <td><span class="chip ${r.o === "taken" ? "taken" : ""}"${r.lk ? ' title="Stopped for something no rule measures: no slider lets it through"' : ""}>${esc(label(st, r.o))}${r.lk ? " ·" : ""}</span></td><td>${r._w === r.o ? "" : `<span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span>`}</td>
         <td class="r ${cls(net)}">${net == null && r.mn ? `<span class="dim" title="${esc(r.mn)}">not modelled</span>` : money(net)}</td>${M.has_trades ? `<td class="r ${cls(r.real)}">${r.real == null ? "" : money(r.real)}</td>` : ""}
-        <td>${esc(r.det || "")}${r.mn ? `<span class="dim">${r.det ? " · " : ""}Not modelled: ${esc(r.mn)}</span>` : ""}</td></tr>`; }).join("") + "</tbody>";
+        <td>${r.pos ? `<span class="chip" title="Signals that share a position are legs of it">${esc(r.pos)}</span> ` : ""}${esc(r.det || "")}${r.mn ? `<span class="dim">${r.det ? " · " : ""}Not modelled: ${esc(r.mn)}</span>` : ""}</td></tr>`; }).join("") + "</tbody>";
   $("count").textContent = list.length > 500 ? `showing 500 of ${list.length}` : `${list.length} signal${list.length === 1 ? "" : "s"}`;
 }
 function downloadCsv() {
   const st = S[state.s], cols = st.columns.filter(c => c !== "price"), list = filtered(st, inRange());
   const cell = v => { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const lines = [["session", "time", "symbol", "price", ...cols, "outcome", "what_if", "modelled_after_costs", "real", "weight", "detail", "not_modelled"]];
+  const lines = [["session", "time", "symbol", "price", ...cols, "outcome", "what_if", "modelled_after_costs", "real", "weight", "position", "detail", "not_modelled"]];
   for (const r of list) { const u = usd(st, r);
-    lines.push([r.d, r.t, r.sym, r.px, ...cols.map(c => measure(r, c)), r.o, r._w, u == null ? "" : (u - fee(st, r)).toFixed(2), r.real, r.w ?? 1, r.det, r.mn]); }
+    lines.push([r.d, r.t, r.sym, r.px, ...cols.map(c => measure(r, c)), r.o, r._w, u == null ? "" : (u - fee(st, r)).toFixed(2), r.real, r.w ?? 1, r.pos, r.det, r.mn]); }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.map(l => l.map(cell).join(",")).join("\n")], {type: "text/csv"}));
   a.download = `signals_${st.name.replace(/[^A-Za-z0-9]+/g, "_")}_${state.from}_${state.to}.csv`;

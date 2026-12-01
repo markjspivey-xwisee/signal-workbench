@@ -34,7 +34,7 @@ max = 4
 A file may instead hold several `[[strategy]]` tables.
 
 **JSON-LD** (`.jsonld` or `.json`). The same strategy as a document that is plain JSON and RDF at once. Names are the
-TOML names in camelCase (`stopPct`, `exitGrid`, `defaultFeePct`). Keys that start with `@` are for RDF tools and are
+TOML names in camelCase (`stopPct`, `holdMinutes`, `exitGrid`, `defaultFeePct`). Keys that start with `@` are for RDF tools and are
 ignored by the loader.
 
 ```json

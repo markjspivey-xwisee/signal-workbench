@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 
 from . import stats
-from .config import Config, ConfigError, Strategy, clock, parse_clock
+from .config import Config, ConfigError, Strategy, clock, parse_clock, session_minute
 
 
 def measure(row, column):
@@ -52,16 +52,14 @@ def outcome(st: Strategy, row, values=None, hold=True):
 
 def exit_index(st: Strategy, exit=None):
     """The position in a signal's grid of results of the exit {"stop_pct", "target_pct", "time"}; None = as configured.
-    A key left out keeps the configured value; null means no stop / no target."""
+    A key left out keeps the configured value; null means no stop / no target. A strategy that closes after a hold
+    takes "hold_minutes" in place of "time"."""
     if not exit:
         return st.live_index
-    unknown = set(exit) - {"stop_pct", "target_pct", "time"}
-    if unknown:
-        raise ConfigError(f"exit: unknown key(s) {', '.join(sorted(unknown))}; use stop_pct, target_pct, time")
-    stop = exit.get("stop_pct", st.exit.stop_pct)
-    target = exit.get("target_pct", st.exit.target_pct)
-    time = parse_clock(exit["time"], "exit time") if "time" in exit else st.exit.time
-    for name, value, grid in (("stop_pct", stop, st.stops), ("target_pct", target, st.targets), ("time", time, st.times)):
+    new = st.exit_from(exit)
+    stop, target, time = new.stop_pct, new.target_pct, new.time
+    last = "hold_minutes" if st.time_kind == "hold" else "time"
+    for name, value, grid in (("stop_pct", stop, st.stops), ("target_pct", target, st.targets), (last, time, st.times)):
         if value not in grid:
             shown = ", ".join(clock(v) if name == "time" else "null" if v is None else f"{v:g}" for v in grid)
             raise ConfigError(f"exit {name} is not in the strategy's exit grid; choose one of: {shown}" + (" (null means none)" if None in grid else ""))
@@ -118,7 +116,7 @@ def check_values(st: Strategy, values):
         if c is None:
             raise ConfigError(f"strategy {st.name!r} has no threshold {key!r}; it has: {', '.join(known) or 'none'}")
         if c.column == "time" and isinstance(value, str):
-            value = parse_clock(value, f"threshold {key!r}")
+            value = session_minute(parse_clock(value, f"threshold {key!r}"), st.rollover)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
             raise ConfigError(f"threshold {key!r}: expected a number, got {value!r}")
         if not c.min <= value <= c.max:
@@ -210,15 +208,17 @@ def sensitivity(config: Config, data, strategy, values=None, exit=None, first=No
             label = c.label if len(rule.conditions) == 1 else f"{rule.label}: {c.label}"
             ranking.append(entry(c.id, "threshold", label, c.unit, c.value, base[c.id],
                                  [(v, {**base, c.id: v}, index) for v in sweep(c.min, c.max, c.step, base[c.id])]))
-    for n, (name, label, grid) in enumerate((("exit.stop_pct", "Stop", st.stops), ("exit.target_pct", "Target", st.targets), ("exit.time", "Close at", st.times))):
+    held = st.time_kind == "hold"
+    for n, (name, label, grid) in enumerate((("exit.stop_pct", "Trailing stop" if st.exit_model == "trailing" else "Stop", st.stops), ("exit.target_pct", "Target", st.targets),
+                                              ("exit.hold_minutes" if held else "exit.time", "Hold for" if held else "Close at", st.times))):
         if len(grid) > 1:
-            show = (lambda v: clock(v)) if n == 2 else (lambda v: v)
+            show = st.time_text if n == 2 else (lambda v: v)
             live = (st.exit.stop_pct, st.exit.target_pct, st.exit.time)[n]
             tried = []
             for i, v in enumerate(grid):
                 p = parts[:n] + [i] + parts[n + 1:]
                 tried.append((show(v), base, (p[0] * nt + p[1]) * nx + p[2]))
-            ranking.append(entry(name, "exit", label, "clock" if n == 2 else "%", show(live), show(grid[parts[n]]), tried))
+            ranking.append(entry(name, "exit", label, "%" if n < 2 else "min" if held else "clock", show(live), show(grid[parts[n]]), tried))
     ranking.sort(key=lambda e: -e["moves"])
     return dict(strategy=st.name, sessions_scored=len(days), first=days[0] if days else None, last=days[-1] if days else None,
                 as_logged_after_tax=round(stats.after_tax(logged[0], logged[1], config.tax_rate), 2), ranking=ranking, settings=settings,
@@ -267,8 +267,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
     if config.account is not None:
         from . import account                                 # here, not at the top: account.py reads this module
         extra["account"] = account.report(config, data, st, now, index, first, last, held_back)
-    return dict(strategy=st.name, values=values, exit_index=index, exit=dict(stop_pct=st.stops[index // (len(st.targets) * len(st.times))],
-                                                           target_pct=st.targets[index // len(st.times) % len(st.targets)], time=clock(st.times[index % len(st.times)])),
+    return dict(strategy=st.name, values=values, exit_index=index, exit=st.exit_dict(index),
                 sessions_scored=len(sessions), first=sessions[0]["session"] if sessions else None, last=sessions[-1]["session"] if sessions else None,
                 as_logged=was_total, proposed=now_total,
                 newly_taken=sum(1 for r, o in after if o == "taken" and r["o"] != "taken"),

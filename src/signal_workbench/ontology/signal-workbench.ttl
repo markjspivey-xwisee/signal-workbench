@@ -13,7 +13,7 @@
 <https://signal-workbench.invalid/ns> a owl:Ontology ;
     rdfs:label "Signal workbench vocabulary" ;
     rdfs:comment "Signals a trading system produced, the rules that decide them, and what became of each." ;
-    owl:versionInfo "0.3" .
+    owl:versionInfo "0.7" .
 
 # ---------------------------------------------------------------- classes
 
@@ -59,6 +59,10 @@ sw:targetPct a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:doubl
     rdfs:comment "Distance from the entry price in the position's favour. Absent means no target." .
 sw:time a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:time ; rdfs:label "time exit" ;
     rdfs:comment "The latest an open position is held, in the workbench's time zone." .
+sw:holdMinutes a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:double ; rdfs:label "hold, minutes" ;
+    rdfs:comment "For a strategy that closes after a hold rather than by the clock: minutes a position is held." .
+sw:exitModel a owl:DatatypeProperty ; rdfs:domain sw:Exit ; rdfs:range xsd:string ; rdfs:label "exit model" ;
+    rdfs:comment "How the stop behaves: \"fixed\" from the entry price, \"trailing\" from the best price since entry, or the name of the owner's own function." .
 
 # ---------------------------------------------------------------- strategy files: the other exits to price, and default costs
 
@@ -67,6 +71,7 @@ sw:exitGrid a owl:ObjectProperty ; rdfs:domain sw:Strategy ; rdfs:label "exit gr
 sw:gridStop a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "grid stop, percent" .
 sw:gridTarget a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "grid target, percent" .
 sw:gridTime a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "grid time exit" .
+sw:gridHold a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "grid hold, minutes" .
 sw:costs a owl:ObjectProperty ; rdfs:domain sw:Strategy ; rdfs:label "costs" .
 sw:defaultFeePct a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "default fee, percent" ;
     rdfs:comment "Used where a signal carries no fee figure." .
@@ -108,6 +113,8 @@ sw:outcome a owl:ObjectProperty ; rdfs:domain sw:Signal ; rdfs:range sw:Outcome 
 sw:detail a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "detail" .
 sw:weight a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:double ; rdfs:label "weight" ;
     rdfs:comment "Share of the strategy's notional this signal stands for. Absent means 1." .
+sw:position a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "position" ;
+    rdfs:comment "Signals that share it are legs of one position: a scaled entry, or the two sides of a pair." .
 sw:locked a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:boolean ; rdfs:label "locked" ;
     rdfs:comment "Stopped for something no rule measures: no threshold change lets it through." .
 sw:ifCleared a owl:DatatypeProperty ; rdfs:domain sw:Signal ; rdfs:range xsd:string ; rdfs:label "outcome if cleared" ;

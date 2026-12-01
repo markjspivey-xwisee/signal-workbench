@@ -32,8 +32,14 @@ def parse_clock(value, where):
 
 
 def clock(minute):
-    minute %= 1440
+    minute = int(minute) % 1440
     return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def session_minute(minute, rollover):
+    """A clock time as a minute of the session. With a rollover, the evening belongs to the next session date and its
+    minutes are negative, exactly as Config.session() counts them: 22:00 under a 21:00 rollover is -120."""
+    return minute - 1440 if rollover is not None and minute >= rollover else minute
 
 
 @dataclass(frozen=True)
@@ -81,10 +87,11 @@ class Rule:
 @dataclass(frozen=True)
 class Exit:
     """Percentages are distances from the entry price: `stop_pct` against the position, `target_pct` in its favour.
-    None means no stop / no target. `time` is the minute of the session day at which an open position is closed."""
+    None means no stop / no target. `time` is where the position is closed whatever the price does: the minute of
+    the session day for a strategy that closes by the clock, the minutes held for one that closes after a hold."""
     stop_pct: float | None
     target_pct: float | None
-    time: int
+    time: float
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,50 @@ class Strategy:
     rules: tuple
     default_fee_pct: float
     default_spread_pct: float
+    exit_model: str = "fixed"     # "fixed", "trailing", or "module:function" of your own: see model.py
+    time_kind: str = "clock"      # "clock": `times` are minutes of the session day; "hold": minutes after the signal
+    latest: int | None = None     # with "hold": a clock time no position is held past, as a session minute
+    rollover: int | None = None   # the workbench's session rollover, so clock times are read the same way everywhere
+
+    def ends(self, minute):
+        """For each value of the time axis, the last bar minute that still counts for a signal fired at `minute`."""
+        if self.time_kind == "hold":
+            cap = 10 ** 9 if self.latest is None else self.latest - 1
+            return [min(minute + int(h) - 1, cap) for h in self.times]
+        return [int(t) - 1 for t in self.times]
+
+    def time_text(self, value):
+        """A value of the time axis as shown and as written in a proposal: "15:55", or 45 for a hold."""
+        return value if self.time_kind == "hold" else clock(value)
+
+    def time_value(self, given, where):
+        """The reverse: what a person or an agent wrote, as a value of the time axis."""
+        if self.time_kind == "hold":
+            if isinstance(given, bool) or not isinstance(given, (int, float)) or given != int(given) or given < 1:
+                raise ConfigError(f"{where}: expected a whole number of minutes held, got {given!r}")
+            return float(given)
+        return float(session_minute(parse_clock(given, where), self.rollover))
+
+    def exit_dict(self, index=None):
+        """The exit at a position of the grid (default: the configured one) as {"stop_pct", "target_pct"} and "time"
+        or "hold_minutes": the form proposals, tools and approved.json use."""
+        index = self.live_index if index is None else index
+        nt, nx = len(self.targets), len(self.times)
+        return {"stop_pct": self.stops[index // (nt * nx)], "target_pct": self.targets[index // nx % nt],
+                "hold_minutes" if self.time_kind == "hold" else "time": self.time_text(self.times[index % nx])}
+
+    def exit_from(self, given):
+        """An Exit from such a dict. A key left out keeps the configured value; None means no stop / no target."""
+        unknown = set(given) - {"stop_pct", "target_pct", "time", "hold_minutes"}
+        if unknown:
+            raise ConfigError(f"exit: unknown key(s) {', '.join(sorted(unknown))}; use stop_pct, target_pct, and "
+                              + ("hold_minutes" if self.time_kind == "hold" else "time"))
+        key = "hold_minutes" if self.time_kind == "hold" else "time"
+        other = "time" if key == "hold_minutes" else "hold_minutes"
+        if other in given:
+            raise ConfigError(f"exit: strategy {self.name!r} closes " + ("after a hold: give hold_minutes, not time" if key == "hold_minutes" else "by the clock: give time, not hold_minutes"))
+        return Exit(given.get("stop_pct", self.exit.stop_pct), given.get("target_pct", self.exit.target_pct),
+                    self.time_value(given[key], f"exit {key}") if key in given else self.exit.time)
 
     @property
     def live_index(self):
@@ -206,18 +257,19 @@ def _grid(values, live, where, reverse=False):
     return sorted(out, reverse=reverse)
 
 
-def _condition(c, where, ident, label):
+def _condition(c, where, ident, label, rollover=None):
     if not c.get("column"):
         raise ConfigError(f"{where}: 'column' is required (a numeric column of the signal table, \"price\", or \"time\")")
     op = c.get("op", "<=")
     if op not in OPS:
         raise ConfigError(f"{where}: 'op' must be one of {', '.join(OPS)}")
     timed = c["column"] == "time"
-    if timed:                                 # the signal's own time of day: thresholds are clock times, kept as minutes
-        c = {**c, **{k: parse_clock(c[k], f"{where} '{k}'") for k in ("value", "min", "max") if isinstance(c.get(k), str)}}
+    if timed:                                 # the signal's own time of day: thresholds are clock times, kept as session minutes
+        c = {**c, **{k: session_minute(parse_clock(c[k], f"{where} '{k}'"), rollover) for k in ("value", "min", "max") if isinstance(c.get(k), str)}}
     value = _number(c, "value", where)
     if timed:
-        lo, hi = _number(c, "min", where, default=max(0.0, value - 120)), _number(c, "max", where, default=min(1439.0, value + 120))
+        first = 0.0 if rollover is None else rollover - 1440.0                 # the session's first minute
+        lo, hi = _number(c, "min", where, default=max(first, value - 120)), _number(c, "max", where, default=min(first + 1439, value + 120))
     else:
         lo, hi = _number(c, "min", where, default=min(0.0, value)), _number(c, "max", where, default=max(value * 2, value + 1))
     if not lo <= value <= hi:
@@ -245,17 +297,35 @@ def _strategy(raw, i, defaults):
     if side not in SIDES:
         raise ConfigError(f"{where}: 'side' must be \"short\" or \"long\", got {side!r}")
     ex = raw.get("exit") or {}
+    rollover = defaults.get("rollover")
     stop, target = _number(ex, "stop_pct", where, optional=True), _number(ex, "target_pct", where, optional=True)
     for label, v in (("stop_pct", stop), ("target_pct", target)):
         if v is not None and v <= 0:
             raise ConfigError(f"{where}: exit {label} must be above 0 (leave it out for none)")
-    if "time" not in ex:
-        raise ConfigError(f"{where}: [strategy.exit] needs a 'time', the latest a position is held, like \"15:55\"")
-    time_exit = parse_clock(ex["time"], f"{where} exit time")
+    exit_model = str(ex.get("model", "fixed"))
+    if exit_model not in ("fixed", "trailing") and ":" not in exit_model:
+        raise ConfigError(f"{where}: exit model must be \"fixed\", \"trailing\", or your own as \"module:function\", got {exit_model!r}")
+    hold = _number(ex, "hold_minutes", where, optional=True)
+    if hold is None and "time" not in ex:
+        raise ConfigError(f"{where}: [strategy.exit] needs a 'time', the latest a position is held, like \"15:55\", or 'hold_minutes'")
     grid = raw.get("exit_grid") or {}
+    wrong = "times" if hold is not None else "holds"
+    if grid.get(wrong):
+        raise ConfigError(f"{where}: exit_grid '{wrong}' does not fit an exit that closes " + ("after a hold: use 'holds'" if hold is not None else "by the clock: use 'times'"))
+    at = lambda text, what: session_minute(parse_clock(text, f"{where} {what}"), rollover)
+    latest = None
+    if hold is None:
+        time_kind, time_exit = "clock", float(at(ex["time"], "exit time"))
+        times = tuple(sorted({time_exit, *(float(at(t, "exit_grid times")) for t in grid.get("times") or ())}))
+    else:
+        time_kind, time_exit = "hold", hold
+        latest = at(ex["time"], "exit time") if "time" in ex else None
+        holds = [hold, *(grid.get("holds") or ())]
+        if any(isinstance(h, bool) or not isinstance(h, (int, float)) or h != int(h) or h < 1 for h in holds):
+            raise ConfigError(f"{where}: hold_minutes and exit_grid holds must be whole numbers of minutes, 1 or more")
+        times = tuple(sorted({float(h) for h in holds}))
     stops = tuple(_grid(grid.get("stops"), stop, where) + [None])
     targets = tuple([None] + _grid(grid.get("targets"), target, where))
-    times = tuple(sorted({time_exit, *(parse_clock(t, f"{where} exit_grid times") for t in grid.get("times") or ())}))
     rules, seen = [], set()
     for j, r in enumerate(raw.get("rule") or ()):
         rw = f"{where}, rule #{j + 1}"
@@ -275,7 +345,7 @@ def _strategy(raw, i, defaults):
             if nested is not None and (not ckey or ckey in cseen or "." in str(ckey)):
                 raise ConfigError(f"{cw}: 'key' is required, must be unique in the rule and cannot contain a dot")
             cseen.add(ckey)
-            conditions.append(_condition(c, cw, str(key) if nested is None else f"{key}.{ckey}", str(c.get("label", key if nested is None else ckey))))
+            conditions.append(_condition(c, cw, str(key) if nested is None else f"{key}.{ckey}", str(c.get("label", key if nested is None else ckey)), rollover))
         rules.append(Rule(key=str(key), label=str(r.get("label", key)), conditions=tuple(conditions)))
     notional = _number(raw, "notional", where, default=defaults["notional"])
     if notional <= 0:
@@ -283,7 +353,8 @@ def _strategy(raw, i, defaults):
     costs = raw.get("costs") or {}
     return Strategy(name=name, side=side, notional=notional, exit=Exit(stop, target, time_exit), stops=stops, targets=targets,
                     times=times, rules=tuple(rules), default_fee_pct=_number(costs, "default_fee_pct", where, default=defaults["fee"]),
-                    default_spread_pct=_number(costs, "default_spread_pct", where, default=defaults["spread"]))
+                    default_spread_pct=_number(costs, "default_spread_pct", where, default=defaults["spread"]),
+                    exit_model=exit_model, time_kind=time_kind, latest=latest, rollover=rollover)
 
 
 def _plain(node):
@@ -354,11 +425,11 @@ def apply_entries(strategies, entries):
         ex = e.get("exit")
         if isinstance(ex, dict):
             try:
-                new = Exit(ex.get("stop_pct"), ex.get("target_pct"), parse_clock(ex.get("time"), "exit time"))
+                new = st.exit_from({"stop_pct": None, "target_pct": None, **ex})
                 if new.stop_pct not in st.stops or new.target_pct not in st.targets or new.time not in st.times:
                     raise ConfigError("not in the exit grid")
                 st = replace(st, exit=new)
-                done.append(f"exit stop {new.stop_pct}, target {new.target_pct}, time {clock(new.time)}")
+                done.append(f"exit stop {new.stop_pct}, target {new.target_pct}, " + ("hold" if st.time_kind == "hold" else "time") + f" {st.time_text(new.time)}")
             except ConfigError:
                 notes.append(f"approved {e.get('id')}: exit skipped (it is no longer in the strategy's exit grid)")
         strategies[i] = st
@@ -390,8 +461,10 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
     if notional <= 0 or not 0 <= tax < 1:
         raise ConfigError("[workbench] notional must be above 0 and tax_rate between 0 and 1")
     costs = raw.get("costs") or {}
+    rollover = wb.get("session_rollover")
+    rollover = None if rollover is None else parse_clock(rollover, "[workbench] session_rollover")
     defaults = dict(notional=notional, fee=_number(costs, "default_fee_pct", "[costs]", default=0.0),
-                    spread=_number(costs, "default_spread_pct", "[costs]", default=0.0))
+                    spread=_number(costs, "default_spread_pct", "[costs]", default=0.0), rollover=rollover)
     sources = raw.get("sources") or {}
     tables = list(raw.get("strategy") or ())
     patterns = wb.get("strategies") or ()
@@ -415,7 +488,6 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
     ledger = (root / proposals_dir if not Path(proposals_dir).is_absolute() else Path(proposals_dir)) / "approved.json"
     if approved and agents.get("apply_approved", True) and base_dir and ledger.exists():
         strategies, applied = apply_approved(strategies, ledger)
-    rollover = wb.get("session_rollover")
     model = raw.get("model") or {}
     price_check = _number(model, "price_check", "[model]", default=2.0)
     if price_check != 0 and price_check <= 1:
@@ -440,7 +512,7 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
     if hold_back != int(hold_back) or hold_back < 0:
         raise ConfigError("[model] hold_back must be a whole number of sessions, 0 or more")
     return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz, hold_back=int(hold_back), account=account,
-                  rollover=None if rollover is None else parse_clock(rollover, "[workbench] session_rollover"),
+                  rollover=rollover,
                   notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
                   spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),
                   signals=_source(sources, "signals", True),
