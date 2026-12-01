@@ -1,5 +1,42 @@
 # Changes
 
+## 0.7.0
+
+- **Real or noise.** Every what-if carries a verdict on its difference from the configured setting: a paired block
+  bootstrap over sessions (95% interval), an effective breadth, and "insufficient data" when a few sessions carry
+  the result. On the page, in `what_if`, in proposal evidence, in `proposals list` and in the forward ledger.
+- **Sessions held back.** `[model] hold_back = N` closes the last N sessions to every what-if on the page and in the
+  agent tools, and scores a proposal on them once, for the person deciding. A connected session never sees the score.
+- **Sensitivity.** A "Which setting matters most" panel and a read-only `sensitivity` tool: each threshold and each
+  part of the exit swept one at a time, ranked by how far the after-tax total moves, each best value with its verdict.
+- **Account limits.** An optional `[account]` table (`daily_loss`, `max_positions`, `max_gross`) replayed in time
+  order over every strategy, showing what the limits would have forgone or saved.
+- **Settings tried.** The agent server counts the distinct settings scored for a strategy; a what-if and a proposal
+  carry the count and a deflated difference. Information, never a gate. The page keeps its own count.
+- **Max drawdown and the tail** (`cvar_95`) beside every total.
+- **Model against real.** The gap between real and modelled results in buckets: not filled, entry timing, entry
+  slippage, exit, costs, size. A page card and a `model_vs_real` tool. Trades may carry `entry_time` and `exit_time`.
+- **Formula rules.** A threshold may test `formula = "gap_pct / rvol"`: arithmetic over measures through a strict
+  whitelist, parsed by the workbench and never run as code. `what_if` and `propose` take a `new_rule`; an approved
+  one joins the strategy marked `always`. Python and the page evaluate formulas identically, and the tests compare
+  them.
+- **Any strategy shape.** Signals may share a `position` (legs of a scaled entry, or a pair). An exit may trail
+  (`model = "trailing"`), close after a hold (`hold_minutes`, `exit_grid.holds`), or use an exit model of your own
+  (`model = "module:function"`). Clock times in a strategy follow `session_rollover`. The contract is in
+  `docs/strategies.md`, and the sample has a third strategy, "Evening ladder", that uses all of it.
+- **Trade replay.** Click a signal: its minute bars with the entry, every leg, the configured and what-if exits,
+  stop, target and time-exit lines, and the real fills, inside the session replay card and moving with its slider.
+  The page now carries minute bars for this (`[model] chart`, `chart_max_bars`), which makes it larger.
+- **API-key mode (optional, off by default).** `signal-workbench ask` puts a question to a model with a key read
+  from an environment variable only. The connected chat session remains the documented way and needs no key.
+- Changed: on the page, "as logged" (the tile and the chart line) is now always the configured exit, as it already
+  was in `what_if`. Selecting another exit moves the what-if side only.
+- Changed: `whatif.evaluate` returns the exit of a hold strategy as `hold_minutes`; the page data gained fields
+  (`xm`, `bars`, `gap`, `rt`, `pos`). Rebuild pages made with 0.6.
+- Fixed: the HTTP agent server reads a refused request's body before answering, so a caller with a wrong key sees
+  the refusal instead of a reset connection.
+- The tests run the page's own script under Node.js when it is installed, and compare its numbers with Python's.
+
 ## 0.6.1
 
 - A what-if now says what its total hides. It warns when signals have no result under the chosen exit (they came at or

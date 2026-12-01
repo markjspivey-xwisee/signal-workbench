@@ -1279,7 +1279,7 @@ class ApiKeyMode(unittest.TestCase):
         for line in ('api_key = "sk-something"', 'token = "x"', 'key = "y"'):
             with self.assertRaisesRegex(config.ConfigError, "never put a key in the configuration"):
                 llm.settings({"agents": {"api": {"enabled": True, **tomllib.loads(line)}}})
-        for bad, text in (({"key_env": "sk-ant-abc-123"}, "NAME of an environment variable"), ({"base_url": "http://example.com"}, "https://"), ({"effort": "extreme"}, "effort"),
+        for bad, text in (({"key_env": "the key itself, 123"}, "NAME of an environment variable"), ({"base_url": "http://example.com"}, "https://"), ({"effort": "extreme"}, "effort"),
                           ({"max_turns": 0}, "max_turns"), ({"provider": "other"}, "provider"), ({"colour": "red"}, "unknown key")):
             with self.assertRaisesRegex(config.ConfigError, text):
                 llm.settings({"agents": {"api": {"enabled": True, **bad}}})

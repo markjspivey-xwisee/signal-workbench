@@ -7,6 +7,10 @@ rule cost you.
 
 *Every picture on this page is the bundled synthetic sample: seeded random walks with made-up tickers and strategies.*
 
+Under the totals the page answers the question a total cannot: **is this difference real, or noise?** Every what-if
+is compared with the configured setting one session at a time, the sessions are resampled, and the page says
+"likely better", "could be noise", or "insufficient data" when a few sessions carry the result.
+
 It builds a single self-contained HTML page from three tables: your signals, minute bars, and (optionally) your real
 results. The page works offline and sends nothing anywhere. Nothing in this project can place or change an order.
 
@@ -35,6 +39,20 @@ A rule can hold several thresholds joined by "and" and "or".
 
 ![The two-rule grid, the exit grid and the session replay](docs/images/grids-replay.png)
 
+**One position on its chart.** Click a signal and its minute bars open under the session replay: the entry, every
+leg of a scaled entry, where the configured exit closed it, the stop as it trailed, the real fill and close. The
+replay's slider shades what was still to come.
+
+![The trade replay: a position entered in three legs, its trailing stop, the modelled exits and the real fills](docs/images/trade-replay.png)
+
+Select another exit and the chart shows both: here the configured 20% stop against a what-if 10% stop and 20% target.
+
+![The trade replay of a short with the configured exit and a what-if exit](docs/images/trade-replay-stop.png)
+
+**What the account's limits would have done, where the model parts from the account, and which setting matters.**
+
+![The account limits card, the model-against-real buckets and the sensitivity ranking](docs/images/limits-gap-sensitivity.png)
+
 **Light or dark, following your system setting.**
 
 ![The same page in dark colours](docs/images/dark.png)
@@ -53,8 +71,19 @@ A rule can hold several thresholds joined by "and" and "or".
 - **After-tax test.** Gross result, less a share of any gain, less fees. A rule change has to pay for itself after
   costs, not before.
 - **Running result by session**, as logged against what-if, with the same numbers as a table.
+- **Real or noise.** A verdict on every what-if from resampling the sessions, how many sessions it rests on, and,
+  once you have tried several settings, how much of the difference luck alone would explain.
+- **Max drawdown and the tail** beside each total: the deepest fall on the way, and the worst sessions.
+- **Which setting matters most.** Every threshold and every part of the exit swept one at a time and ranked by how
+  far the total moves, each best value with its verdict.
+- **Account limits.** With an `[account]` table (daily loss halt, most open positions, gross cap), every strategy's
+  taken signals replayed as one account in time order: what the limits would have forgone or saved.
+- **Model against real.** With real results: why they differ from the model, split into not filled, entry timing,
+  entry slippage, exit, costs and size.
 - **Session replay.** One session through the day in five-minute marks: what was open, what had closed, and the
   running result, with a play button.
+- **Trade replay.** Click a signal: its minute bars with entry, legs, exits, stop, target and time-exit lines, the
+  what-if exit beside the configured one, and the real fills.
 - **Signals table.** Every signal with its measures, outcome, what-if outcome, modelled result and real result.
   Download what you see as CSV.
 - **A link to the view.** The strategy, sessions, sliders and exit are kept in the page address, so a copied link
@@ -62,6 +91,11 @@ A rule can hold several thresholds joined by "and" and "or".
 
 - **Strategies as data files.** A strategy can live in a file of its own, as TOML or as JSON-LD. Drop a file in the
   folder and it is loaded: no code, no edit to the configuration.
+- **Any strategy shape.** Long or short, one entry or legs sharing a position, a fixed or trailing stop or an exit
+  model of your own, closed by the clock or after a hold, a session that starts the evening before, rules on
+  measures, the time of day, or a formula over measures. See [docs/strategies.md](docs/strategies.md).
+- **Sessions held back.** `[model] hold_back = 5` keeps the last five sessions out of every what-if, on the page and
+  for agents, and scores a proposed change on them once.
 - **A knowledge graph.** `signal-workbench graph` writes the configuration and every signal as RDF (Turtle or
   JSON-LD) against a small vocabulary shipped with the package, so the same data can be queried with SPARQL or joined with other
   graphs. See [docs/graph.md](docs/graph.md).
@@ -70,6 +104,10 @@ A rule can hold several thresholds joined by "and" and "or".
   run what-ifs and propose changes, on that person's own subscription: no API key lives here. It can propose; only a
   person at the command line can approve. `signal-workbench connect` prints the setup for a desktop app, and
   `--read-only` removes proposing for anything reachable from outside. See [docs/agents.md](docs/agents.md).
+  A session can also propose one new rule as a formula over existing measures; formulas are arithmetic only and
+  are never run as code.
+- **Or an API key of your own, if you prefer.** Off by default. `signal-workbench ask` puts a question to a model
+  with a key read from an environment variable only: never stored, never printed.
 
 A signal whose logged price is far from what actually traded (a bad feed price) is flagged and left out of the model
 rather than counted as an enormous gain or loss.
@@ -107,15 +145,19 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 - "What-if" can let through a signal that a rule stopped, and stop a signal that was taken. It cannot let through a
   signal stopped for a reason that is not a rule in your configuration (no shares to borrow, an unfilled order):
   those stay as logged.
-- A threshold tuned on the same sessions it is scored on will look better than it is. Keep sessions back.
+- A threshold tuned on the same sessions it is scored on will look better than it is. Keep sessions back:
+  `[model] hold_back` enforces it. The real-or-noise verdict judges the sessions it is given; it cannot see that a
+  setting was picked by looking at them.
+- Account limits are a separate replay. The totals elsewhere do not apply them.
 - Two things flatter a what-if total, and the workbench warns about both. An exit that closes earlier drops every
   signal that came after its closing time, so the total covers fewer signals. A signal a rule stopped early was often
   never quoted, so it has no spread or fee figure and is charged the default (zero unless you set one in `[costs]`).
 
 ## Status
 
-Version 0.6. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns,
-and re-running a strategy's own pattern detection with other settings.
+Version 0.7. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns,
+scaling out of a position, and re-running a strategy's own pattern detection with other settings. The API-key mode
+has been tested against a stand-in for the API only.
 
 ## Licence
 
