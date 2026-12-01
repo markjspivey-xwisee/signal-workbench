@@ -190,7 +190,8 @@ read from an environment variable only, never stored and never printed.
 | [Describing a strategy](docs/strategies.md) | sides, legs, exit styles, session clocks, formulas |
 | [Adapters](docs/adapters.md) | reading your own logs, broker export or market data |
 | [AI sessions](docs/agents.md) | connecting a chat session, proposals, the forward ledger, API-key mode |
-| [Knowledge graph](docs/graph.md) | strategies as data files, the whole build as RDF, and the [vocabulary](https://markjspivey-xwisee.github.io/signal-workbench/ns/) |
+| [Knowledge graph](docs/graph.md) | strategies as data files, the whole build as RDF, and the [vocabulary](https://markjspivey-xwisee.github.io/signal-workbench/ns/) and where it is published |
+| [Releasing](docs/releasing.md) | the maintainers' checklist: tests, version, the demo and vocabulary pages, the mirror |
 | [Changes](CHANGELOG.md) | what each version added |
 
 ## What it is not

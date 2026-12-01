@@ -93,8 +93,12 @@ The vocabulary is `ontology/signal-workbench.ttl` in the package: classes `Workb
 
 ### Where the vocabulary lives
 
-`https://w3id.org/signal-workbench/ns` is a permanent address. [w3id.org](https://w3id.org) keeps it and redirects
-it to files this project publishes on GitHub Pages, so the address can stay the same if the files ever move.
+The vocabulary is published in three places. **The w3id.org namespace is the one to use**; the other two are where
+its files can be fetched.
+
+1. **The permanent address**, `https://w3id.org/signal-workbench/ns`. [w3id.org](https://w3id.org) keeps it and
+   redirects it to the files on GitHub Pages, so the address can stay the same if the files ever move.
+2. **GitHub Pages**, the home of the files behind that address:
 
 | | Served directly at |
 |---|---|
@@ -102,15 +106,23 @@ it to files this project publishes on GitHub Pages, so the address can stay the 
 | the vocabulary, Turtle | `https://markjspivey-xwisee.github.io/signal-workbench/ns/signal-workbench.ttl` |
 | the JSON-LD context for strategy files | `https://markjspivey-xwisee.github.io/signal-workbench/ns/context.jsonld` |
 
-The redirect was requested on 2026-11-30 and may take a day or two to go live. Until it does, the w3id.org address
-does not resolve and the files are at the addresses above. Nothing in the workbench fetches either: the namespace is
+3. **A mirror on interego**, as a public graph that resolves as Turtle:
+   `https://relay.interego.xwisee.com/ns/u-pk-33d42e6b33dc/signal-workbench`. It is a copy kept by the maintainers.
+   Its terms use the w3id.org namespace above, it is a snapshot that does not update by itself, and it may lag a
+   release. When it and the files on GitHub Pages differ, GitHub Pages is right.
+
+The redirect was requested on 2026-11-30 ([perma-id/w3id.org#7354](https://github.com/perma-id/w3id.org/pull/7354))
+and goes live when that request is merged. Until it does, the w3id.org address does not resolve and the files are at
+the GitHub Pages addresses above. Nothing in the workbench fetches either: the namespace is
 a name, and the vocabulary ships with the package (`signal-workbench ontology DIR` copies it out).
 
 Up to version 0.7 the namespace was a placeholder, `https://signal-workbench.invalid/ns#`. A graph written by an
 earlier version uses that name; write it again with this version, or replace the prefix in the file.
 
 The published files are built by `python tools/build_pages.py OUT`, which writes the demo page and the `ns/` folder
-together; the `gh-pages` branch holds exactly that folder.
+together; the `gh-pages` branch holds exactly that folder. Every step of a release, the mirror included, is in
+[releasing.md](releasing.md). The package itself has no part in any of this: it neither fetches the vocabulary nor
+talks to any of these services.
 
 ### What the graph is not
 

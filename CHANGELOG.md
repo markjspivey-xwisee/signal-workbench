@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Docs: where the vocabulary is published (the w3id.org namespace, the files on GitHub Pages, and a mirror on
+  interego that may lag a release), and `docs/releasing.md`, the maintainers' release checklist.
+
 ## 0.8.0
 
 - **Breaking: the vocabulary has its real namespace**, `https://w3id.org/signal-workbench/ns#`, in place of the
