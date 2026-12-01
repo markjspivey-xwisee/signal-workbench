@@ -56,6 +56,8 @@ class Trade:
     entry_price: float | None = None
     exit_price: float | None = None
     fees: float = 0.0
+    entry_time: dt.datetime | None = None     # when it was filled and when it was closed, timezone-aware. Optional: with
+    exit_time: dt.datetime | None = None      # them the gap to the model can be split further, and the fills are charted
 
 
 def open_text(path):
@@ -180,7 +182,7 @@ class CsvBars:
 
 class CsvTrades:
     """Real results, one row per taken signal. Columns: signal_id and either pnl, or quantity + entry_price +
-    exit_price. Optional: fees."""
+    exit_price. Optional: fees, entry_time, exit_time."""
 
     def __init__(self, path, config: Config, **_options):
         self.path, self.config = Path(path), config
@@ -190,9 +192,11 @@ class CsvTrades:
             reader = csv.DictReader(fh)
             if "signal_id" not in (reader.fieldnames or ()):
                 raise DataError(f"{self.path}: missing column signal_id")
-            for row in reader:
+            for n, row in enumerate(reader, start=2):
+                when = lambda column: parse_time(row[column], self.config.timezone, f"{self.path} row {n}") if (row.get(column) or "").strip() else None
                 yield Trade(signal_id=(row["signal_id"] or "").strip(), pnl=_float(row.get("pnl")), quantity=_float(row.get("quantity")),
-                            entry_price=_float(row.get("entry_price")), exit_price=_float(row.get("exit_price")), fees=_float(row.get("fees")) or 0.0)
+                            entry_price=_float(row.get("entry_price")), exit_price=_float(row.get("exit_price")), fees=_float(row.get("fees")) or 0.0,
+                            entry_time=when("entry_time"), exit_time=when("exit_time"))
 
 
 class CachedBars:

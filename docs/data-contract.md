@@ -49,6 +49,9 @@ and the next minute with a bar. It is listed as "not modelled" with the reason. 
 One row per taken signal: `signal_id`, and either `pnl`, or `quantity`, `entry_price`, `exit_price` (and optional
 `fees`), from which the result is computed using the signal's side. Several rows for one signal are added up.
 
+Two more optional columns, `entry_time` and `exit_time`, say when it was filled and when it was closed. With them
+the gap to the model is split further (see "Model against real") and the fills are drawn on the trade chart.
+
 ## workbench.toml
 
 ```toml
@@ -203,6 +206,30 @@ Beside each total, how bad it got on the way, from the net result (after spread 
   With twenty sessions or fewer it is simply the worst session; `tail_sessions` says how many it covers.
 
 Two settings with the same total are not the same if one of them got there through a hole twice as deep.
+
+## Model against real
+
+Every what-if is priced by the model, so it matters how far the model is from the account. For each signal taken as
+logged that has a modelled result under the configured exit, the gap
+
+    gap = real result - modelled net result
+
+is split into buckets that add up to it exactly. The page's "Model against real" card and the `model_vs_real` agent
+tool show the buckets over the selected sessions.
+
+| Bucket | What it measures |
+|---|---|
+| Not filled | the signal has no row in the trades table: the model counted a trade that did not happen |
+| Entry timing | the market moved between the signal and the minute of the fill. Needs `entry_time`; the market price is the open of that minute's bar |
+| Entry slippage | the fill price against the market in that minute (against the signal price when the fill has no time) |
+| Exit | the real exit price against the modelled exit price |
+| Costs | real `fees` against the modelled spread and fee |
+| Size | the real position against the modelled notional, at the modelled return |
+| Not broken down | the trade row gives `pnl` and no prices, so nothing can be split |
+
+All but "Size" are measured on the real quantity, so they are dollars really made or lost. A negative bucket is
+money the model counted and the account did not make. Several trade rows for one signal are one fill at their
+average prices.
 
 ## Account limits
 

@@ -134,6 +134,7 @@ def write(folder, seed=7, sessions=20):
     folder = Path(folder)
     (folder / "bars").mkdir(parents=True, exist_ok=True)
     rnd = random.Random(seed)
+    fills = random.Random(seed + 1000)                     # a stream of its own, so the signals of a seed stay what they were
     (folder / "workbench.toml").write_text(CONFIG, encoding="utf-8")
     (folder / "strategies").mkdir(exist_ok=True)
     (folder / "strategies" / "breakout.jsonld").write_text(json.dumps(BREAKOUT, indent=2) + "\n", encoding="utf-8")
@@ -175,8 +176,13 @@ def write(folder, seed=7, sessions=20):
                 if outcome == "taken":
                     qty = max(1, int(1000 / price))
                     entry = round(price * (1 + rnd.gauss(0, 0.002)), 4)
-                    exit_px = round(book[sym][min(len(book[sym]) - 1, i + rnd.randint(30, 200))][4], 4)
-                    trades.append(dict(signal_id=sid, quantity=qty, entry_price=entry, exit_price=exit_px, fees=round(qty * 0.005 + 1, 2)))
+                    out = min(len(book[sym]) - 1, i + rnd.randint(30, 200))
+                    exit_px = round(book[sym][out][4], 4)
+                    late = fills.choice((0, 0, 0, 1, 1, 2))            # minutes between the signal and the fill
+                    at = lambda m: dt.datetime.combine(day, dt.time(m // 60, m % 60)).isoformat(timespec="seconds")
+                    if fills.random() >= 0.06:                         # a few taken signals were never filled: they have no trade row
+                        trades.append(dict(signal_id=sid, quantity=qty, entry_price=entry, exit_price=exit_px, fees=round(qty * 0.005 + 1, 2),
+                                           entry_time=at(min(959, minute + late)), exit_time=at(book[sym][out][0])))
         with open(folder / "bars" / f"{day.isoformat()}.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(("symbol", "time", "open", "high", "low", "close", "volume"))

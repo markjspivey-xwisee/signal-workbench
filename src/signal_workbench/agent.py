@@ -22,7 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, account, config as config_mod, dataset, graph, proposals, trials, whatif
+from . import __version__, account, config as config_mod, dataset, gaps, graph, proposals, trials, whatif
 from .config import ConfigError
 from .sources import DataError
 
@@ -73,6 +73,12 @@ TOOLS = [
                                                        "to": {"type": "string", "description": "last session, YYYY-MM-DD"},
                                                        "points": {"type": "boolean", "description": "also return the total at every value tried (default false)"}},
                       "required": ["strategy"], "additionalProperties": False}),
+    dict(name="model_vs_real", description="Why the real result differs from the modelled one, over the signals taken as logged: the gap split into not filled, "
+                                           "entry timing, entry slippage, exit, costs, size, and whatever cannot be split. Needs real results in the trades "
+                                           "table. A what-if is priced by the model, so a large bucket here is a reason to discount every what-if total. "
+                                           "Leave `strategy` out for all strategies together.",
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
+                                                       "to": {"type": "string", "description": "last session, YYYY-MM-DD"}}, "additionalProperties": False}),
     dict(name="propose", description="Record a proposal to change thresholds and/or the exit of one strategy. It changes nothing by itself: a person approves or rejects "
                                      "it later. The evidence stored with it is computed by the workbench, over all sessions. Give an honest reason, including doubts.",
          inputSchema={"type": "object", "properties": {"strategy": TEXT, "changes": VALUES, "exit": EXIT, "reason": TEXT,
@@ -234,6 +240,9 @@ class Workbench:
                 for e in out["ranking"]:
                     del e["points"]
             return out
+        if name == "model_vs_real":
+            cfg, data = self.fresh()
+            return gaps.buckets(cfg, data, args.get("strategy"), args.get("from"), args.get("to"))
         if name == "propose" and self.read_only:
             raise RpcError(-32602, "this server is read-only: there is no 'propose' tool")
         if name == "propose":

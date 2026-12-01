@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from signal_workbench import account, agent, cli, config, dataset, graph, proposals, sample, stats, trials, whatif
+from signal_workbench import account, agent, cli, config, dataset, gaps, graph, proposals, sample, stats, trials, whatif
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
 
@@ -143,6 +143,64 @@ class RealOrNoise(unittest.TestCase):
             if n == 7:
                 s = [(a, b, a, b) for a, b, _c, _d in s]                       # nothing changes
             self.assertEqual(run_js("verdictNumbers(INPUT, 0.3)", s), stats.numbers(s, 0.3), n)
+
+
+class ModelAgainstReal(unittest.TestCase):
+    FILL = dict(q=120.0, entry=10.1, exit=10.4, fees=3.0, other=0.0)
+
+    def test_the_buckets_add_up_to_the_gap(self):
+        # long from 10, modelled +5% on 1000 less 5 of costs = 45. Really: 120 shares from 10.10 to 10.40 less 3 = 33.
+        got = gaps.split("long", 10.0, 500, 1000.0, 5.0, self.FILL, market=10.05)
+        self.assertEqual(got, {"t": -6.0, "e": -6.0, "x": -12.0, "c": 2.0, "z": 10.0})
+        self.assertAlmostEqual(sum(got.values()), 33 - 45)
+        # with no fill time the market is taken to be at the signal price, and the timing shows as slippage
+        self.assertEqual(gaps.split("long", 10.0, 500, 1000.0, 5.0, self.FILL), {"e": -12.0, "x": -12.0, "c": 2.0, "z": 10.0})
+        # short: sold 100 at 9.90 after the market had fallen to 9.95, bought back at 9.60; modelled +5% on 1000
+        short = gaps.split("short", 10.0, 500, 1000.0, 5.0, dict(q=100.0, entry=9.9, exit=9.6, fees=5.0, other=0.0), market=9.95)
+        self.assertEqual(short, {"t": -5.0, "e": -5.0, "x": -10.0})
+        self.assertAlmostEqual(sum(short.values()), (9.9 - 9.6) * 100 - 5 - 45)
+        self.assertEqual(gaps.split("long", 10.0, 500, 1000.0, 5.0, None), {"n": -45.0}, "never filled: the model counted 45 that did not happen")
+        self.assertEqual(gaps.split("long", 10.0, 500, 1000.0, 5.0, dict(q=0.0, entry=0.0, exit=0.0, fees=0.0, other=30.0)), {"u": -15.0})
+        self.assertEqual(gaps.split("long", 10.0, 0, 1000.0, 0.0, dict(q=100.0, entry=10.0, exit=10.0, fees=0.0, other=0.0)), {})
+
+    def test_on_the_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = sample.write(Path(tmp) / "p", seed=5, sessions=6)
+            cfg = config.load(folder / "workbench.toml")
+            data = dataset.collect(cfg)
+            taken = [r for r in data["rows"] if r["o"] == "taken"]
+            for r in taken:
+                self.assertEqual("gap" in r, "gx" in r, "every taken signal with a modelled result is compared")
+                if "gap" in r:
+                    st = cfg.strategies[r["s"]]
+                    self.assertAlmostEqual(sum(r["gap"].values()), r.get("real", 0.0) - whatif.total(cfg, st, [r])["net"], delta=0.04)
+            self.assertTrue(all("gap" not in r for r in data["rows"] if r["o"] != "taken"))
+            out = gaps.buckets(cfg, data, "Gap fade")
+            by = {b["bucket"]: b for b in out["buckets"]}
+            self.assertTrue(by["no_fill"]["signals"] and by["entry_timing"]["signals"] and by["exit_mismatch"]["signals"] and not by["unexplained"]["signals"])
+            mine = [r for r in taken if cfg.strategies[r["s"]].name == "Gap fade"]
+            self.assertEqual((out["signals_taken"], out["compared"]), (len(mine), sum(1 for r in mine if "gap" in r)))
+            self.assertAlmostEqual(out["modelled_net"], whatif.total(cfg, cfg.strategy("Gap fade"), [r for r in mine if "gap" in r])["net"], delta=0.5)
+            both = gaps.buckets(cfg, data)
+            self.assertAlmostEqual(both["gap"], out["gap"] + gaps.buckets(cfg, data, "Breakout")["gap"], places=2)
+            self.assertEqual(gaps.buckets(cfg, data, "Gap fade", first="2031-01-01")["compared"], 0)
+            with self.assertRaisesRegex(config.ConfigError, "no strategy named"):
+                gaps.buckets(cfg, data, "Nope")
+            # the fill times are optional: without them the timing bucket is empty and nothing else changes
+            lines = (folder / "trades.csv").read_text(encoding="utf-8").splitlines()
+            keep = [i for i, name in enumerate(lines[0].split(",")) if name not in ("entry_time", "exit_time")]
+            (folder / "trades.csv").write_text("\n".join(",".join(line.split(",")[i] for i in keep) for line in lines) + "\n", encoding="utf-8")
+            plain = gaps.buckets(cfg, dataset.collect(cfg), "Gap fade")
+            self.assertEqual(plain["buckets"][1]["signals"], 0)
+            self.assertAlmostEqual(plain["gap"], out["gap"], delta=0.2)       # each signal's parts are rounded to the cent
+            if NODE:
+                days = data["meta"]["sessions"]
+                got = run_page(dataset.render(data), "state.gap", dict(s="Gap fade", **{"from": days[0], "to": days[-1]}))
+                self.assertEqual((got["compared"], round(got["gap"], 2), round(got["real"], 2)), (out["compared"], out["gap"], out["real"]))
+                self.assertEqual({k: (n, round(usd, 2)) for k, (n, usd) in got["parts"].items()}, {key: (by[name]["signals"], by[name]["dollars"]) for name, key, _ in gaps.BUCKETS})
+            no_trades = config.parse({**BASE, "sources": {"signals": str(folder / "signals.csv")}}, folder)
+            with self.assertRaisesRegex(config.ConfigError, "no real results"):
+                gaps.buckets(no_trades, {"meta": {"has_trades": False}, "rows": []})
 
 
 class AccountLimits(unittest.TestCase):
@@ -312,7 +370,8 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(all("p" in r and r["p"][1][-1] == r["gx"][data["strategies"][r["s"]]["live"]] for r in rows if "gx" in r),
                             "the replay path ends on the configured exit's result")
             taken = [r for r in rows if r["o"] == "taken"]
-            self.assertTrue(taken and all("real" in r for r in taken))
+            self.assertTrue(taken and all("real" in r or r["gap"] == {"n": r["gap"]["n"]} for r in taken if "gx" in r), "a real result, or counted as not filled")
+            self.assertTrue(any("real" not in r for r in taken) and any("rt" in r and r["rt"][0] is not None for r in taken))
             for st in data["strategies"]:
                 self.assertEqual(len(next(r for r in rows if data["strategies"][r["s"]] is st)["gx"]), len(st["stops"]) * len(st["targets"]) * len(st["times"]))
             # every logged outcome of the sample is consistent with its own rules at their configured values
@@ -867,16 +926,17 @@ class AgentServer(unittest.TestCase):
             self.call(15, "what_if", strategy="gap fade", exit={"stop_pct": 33}),
             self.call(16, "what_if", strategy="gap fade", by_session=True),
             self.call(17, "sensitivity", strategy="gap fade"),
+            self.call(18, "model_vs_real", strategy="gap fade"),
             {"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "workbench://graph.ttl"}},
             {"jsonrpc": "2.0", "id": 10, "method": "resources/subscribe", "params": {"uri": "workbench://summary"}},
             {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "approve", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 12, "method": "no/such"})
         by_id = {r["id"]: r for r in replies}
-        self.assertEqual(len(replies), 17, "the notification gets no reply")
+        self.assertEqual(len(replies), 18, "the notification gets no reply")
         init = by_id[1]["result"]
         self.assertEqual((init["protocolVersion"], init["capabilities"]["resources"]["subscribe"]), ("2025-03-26", True))
         names = [t["name"] for t in by_id[2]["result"]["tools"]]
-        self.assertEqual(names, ["summary", "signals", "what_if", "sensitivity", "propose", "proposals", "forward"])
+        self.assertEqual(names, ["summary", "signals", "what_if", "sensitivity", "model_vs_real", "propose", "proposals", "forward"])
         self.assertFalse({"approve", "decide", "apply", "order", "trade"} & set(names), "no tool decides or acts")
         text = lambda i: json.loads(by_id[i]["result"]["content"][0]["text"])
         self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout"])
@@ -890,6 +950,8 @@ class AgentServer(unittest.TestCase):
         self.assertEqual((text(5)["trials"]["tried"], text(16)["trials"]["tried"]), (1, 1), "the configured setting is not a trial")
         self.assertEqual(text(17)["settings_tried"]["for_this_strategy"], text(17)["settings_tried"]["this_call"] - 6 + 1 - 1, "each sweep includes the configured value; 2.5 was new")
         self.assertEqual(text(7)["recorded"]["trials"]["tried"], 1, "proposing the setting just scored is not a second trial")
+        self.assertEqual([b["bucket"] for b in text(18)["buckets"]], [name for name, _key, _why in gaps.BUCKETS])
+        self.assertAlmostEqual(text(18)["gap"], text(18)["real"] - text(18)["modelled_net"], places=2)
         ranked = text(17)["ranking"]
         self.assertTrue(len(ranked) == 6 and all("points" not in e and e["verdict"] for e in ranked) and ranked[0]["moves"] >= ranked[-1]["moves"])
         for i, part in ((13, "outcomes are:"), (14, "no session"), (15, "null means none")):
@@ -927,7 +989,7 @@ class AgentServer(unittest.TestCase):
         r = {x["id"]: x for x in map(json.loads, out.getvalue().splitlines())}
         self.assertIn("read-only", r[1]["result"]["instructions"])
         self.assertNotIn("propose", r[1]["result"]["instructions"].split("read-only")[0][-200:])
-        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "sensitivity", "proposals", "forward"])
+        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "sensitivity", "model_vs_real", "proposals", "forward"])
         self.assertEqual(json.loads(r[5]["result"]["content"][0]["text"])["approved"], [])
         self.assertEqual(r[3]["error"]["code"], -32602)
         self.assertFalse(r[4]["result"]["isError"])

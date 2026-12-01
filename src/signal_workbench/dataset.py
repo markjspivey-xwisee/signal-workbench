@@ -7,7 +7,7 @@ import json
 from importlib import resources
 from pathlib import Path
 
-from . import __version__
+from . import __version__, gaps
 from .config import Config, clock
 from .model import grid_exits, path
 from .sources import cached, make
@@ -67,18 +67,27 @@ def _collect(config: Config, log):
     for s in signals:
         day, minute = config.session(s.time)
         by_day[day].append((minute, s))
-    real = {}
+    real, fills = {}, {}
     side_of = {s.id: (s.side or config.strategies[index[s.strategy]].side) for s in signals}
     if trades_source is not None:
         for t in trades_source.trades():
             if t.signal_id not in side_of:
                 continue
             pnl = t.pnl
-            if pnl is None and None not in (t.quantity, t.entry_price, t.exit_price):
+            fill = fills.setdefault(t.signal_id, dict(q=0.0, entry=0.0, exit=0.0, fees=0.0, other=0.0, t_in=None, t_out=None))
+            if pnl is not None:
+                fill["other"] += pnl                              # a result given outright: there are no prices to split
+            elif None not in (t.quantity, t.entry_price, t.exit_price):
                 move = t.exit_price - t.entry_price
-                pnl = (-move if side_of[t.signal_id] == "short" else move) * abs(t.quantity) - t.fees
+                q = abs(t.quantity)
+                pnl = (-move if side_of[t.signal_id] == "short" else move) * q - t.fees
+                fill.update(q=fill["q"] + q, entry=fill["entry"] + q * t.entry_price, exit=fill["exit"] + q * t.exit_price, fees=fill["fees"] + t.fees,
+                            t_in=min(filter(None, (fill["t_in"], t.entry_time)), default=None), t_out=max(filter(None, (fill["t_out"], t.exit_time)), default=None))
             if pnl is not None:
                 real[t.signal_id] = round(real.get(t.signal_id, 0.0) + pnl, 2)
+        for fill in fills.values():                               # several rows for one signal: the average prices of the whole fill
+            if fill["q"]:
+                fill["entry"], fill["exit"] = fill["entry"] / fill["q"], fill["exit"] / fill["q"]
 
     held = sorted(by_day)[-config.hold_back:] if config.hold_back else []
     if held:
@@ -134,6 +143,17 @@ def _collect(config: Config, log):
                         row["mn"] = "no minute bars between the signal and the time exit"
             if s.id in real:
                 row["real"] = real[s.id]
+            fill = fills.get(s.id) if s.id in real else None
+            if fill and fill["q"]:                                # the real fill, for the chart: [minute in, price in, minute out, price out]
+                at = [config.session(t) if t else (None, None) for t in (fill["t_in"], fill["t_out"])]
+                row["rt"] = [at[0][1] if at[0][0] == day else None, round(fill["entry"], 6), at[1][1] if at[1][0] == day else None, round(fill["exit"], 6)]
+            if trades_source is not None and s.outcome == "taken" and "gx" in row and row["gx"][st.live_index] is not None:
+                size = st.notional * s.weight
+                costs = ((s.measures.get(config.spread_column, st.default_spread_pct) + s.measures.get(config.fee_column, st.default_fee_pct)) / 100 * size)
+                market = None
+                if "rt" in row and row["rt"][0] is not None:     # what the market was at in the minute of the fill
+                    market = next((b[1] for b in mine if b[0] == row["rt"][0]), None) or next((b[4] for b in reversed(mine) if b[0] < row["rt"][0]), None)
+                row["gap"] = gaps.split(side, s.price, row["gx"][st.live_index], size, costs, fill, market)
             if day in held:
                 row["hb"] = 1
             rows.append(row)

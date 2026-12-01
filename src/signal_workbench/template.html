@@ -93,6 +93,10 @@ table.pick tbody tr{cursor:pointer}table.pick tbody tr:hover td{background:var(-
   <div class="scroll"><table id="account"></table></div>
   <div class="note" id="accountnote"></div>
 </div>
+<div class="card" id="gapcard" hidden><h2>Model against real</h2>
+  <div class="scroll"><table id="gap"></table></div>
+  <div class="note">Over the signals taken as logged in these sessions that have a modelled result under the configured exit. The gap is the real result less the modelled one, and the rows add up to it. A negative row is money the model counted and the account did not make. Every what-if on this page is priced by the same model, so a large row here is a reason to discount a what-if total.</div>
+</div>
 <div class="card" id="senscard"><h2>Which setting matters most</h2>
   <div class="scroll"><table id="sens" class="pick"></table></div>
   <div class="note">Each setting is swept over its range by itself, every other setting where it stands now, and the settings are ranked by how far the after-tax total moves. The best value of each is compared with the log, with its 95% range. A best value was picked after the fact: with this many settings tried, some look good by luck. Click a row to move that setting to its best value.</div>
@@ -382,6 +386,7 @@ function draw() {
         <td class="r ${cls(t.net)}">${t.priced ? money(t.net) : "–"}</td></tr>`; }).join("") + "</tbody>";
   drawDays(st, rows);
   drawAccount(st);
+  drawGap(rows);
   drawSensitivity(st, rows);
   drawGrid(st, rows);
   drawExitGrid(st, wtaken);
@@ -521,6 +526,21 @@ function drawAccount(st) {
     + Object.entries(names).filter(([, text]) => text).map(([k, text]) => `<tr><td>${esc(text)}</td><td class="r">${turned(a, k)}</td><td class="r">${turned(b, k)}</td></tr>`).join("")
     + (A.daily_loss == null ? "" : `<tr><td>Sessions the daily loss limit stopped</td><td class="r">${a.halts}</td><td class="r">${b.halts}</td></tr>`) + "</tbody>";
   $("accountnote").textContent = `One account over every strategy in these sessions, replayed minute by minute. The what-if column changes ${st.name} only; the other strategies stay as logged. Once the daily loss limit is reached no new position is opened that session, and open ones run to their own exit. The tiles and charts above do not apply these limits.`;
+}
+const GAPS = [["n", "Not filled", "The model counted a signal that has no real result"], ["t", "Entry timing", "The market moved between the signal and the minute of the fill"],
+  ["e", "Entry slippage", "The fill price against the market in that minute"], ["x", "Exit", "The real exit price against the modelled exit price"],
+  ["c", "Costs", "Real fees against the modelled spread and fee"], ["z", "Size", "The real position against the modelled notional"],
+  ["u", "Not broken down", "The trade row gives a result and no prices"]];
+function drawGap(rows) {
+  const scored = rows.filter(r => r.o === "taken" && r.gap);
+  $("gapcard").hidden = !M.has_trades || !scored.length;
+  if (!M.has_trades || !scored.length) return;
+  const parts = GAPS.map(([k, name, why]) => { const hit = scored.filter(r => r.gap[k] != null); return {k, name, why, n: hit.length, usd: hit.reduce((a, r) => a + r.gap[k], 0)}; });
+  const gap = parts.reduce((a, p) => a + p.usd, 0), real = scored.reduce((a, r) => a + (r.real ?? 0), 0);
+  state.gap = {gap, real, compared: scored.length, parts: Object.fromEntries(parts.map(p => [p.k, [p.n, p.usd]]))};
+  $("gap").innerHTML = `<thead><tr><th>Where the difference comes from</th><th class="r">Signals</th><th class="r">Real less modelled</th></tr></thead><tbody>`
+    + parts.filter(p => p.n).map(p => `<tr><td title="${esc(p.why)}">${esc(p.name)} <span class="dim">${esc(p.why.charAt(0).toLowerCase() + p.why.slice(1))}</span></td><td class="r">${p.n}</td><td class="r ${cls(p.usd)}">${money(p.usd)}</td></tr>`).join("")
+    + `<tr><td><b>Gap</b> <span class="dim">modelled ${money(real - gap)}, real ${money(real)}, over ${scored.length} signals</span></td><td class="r"></td><td class="r ${cls(gap)}"><b>${money(gap)}</b></td></tr></tbody>`;
 }
 function drawSensitivity(st, rows) {
   const list = state.sens = sensitivity(st, rows.filter(r => !r.hb));
