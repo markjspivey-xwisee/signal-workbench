@@ -137,6 +137,7 @@ def forward(base: Config, data):
             row[name] = dict(sessions=n_s, as_logged_after_tax=ev["as_logged"]["after_tax"], with_change_after_tax=ev["proposed"]["after_tax"],
                              difference=diff, difference_per_session=round(diff / n_s, 2) if n_s else None, sessions_better=ev["sessions_better"],
                              sessions_worse=ev["sessions_worse"], newly_taken=ev["newly_taken"], newly_stopped=ev["newly_stopped"],
+                             verdict=ev["real_or_noise"]["verdict"], interval_95=ev["real_or_noise"]["interval_95"],
                              **({"warnings": ev["warnings"]} if ev.get("warnings") else {}))
         out.append(row)
     return dict(approved=out, reading="`seen` is the sessions the change was chosen from; `since` is every session after them, which nobody had looked at "
@@ -151,4 +152,5 @@ def summary(doc):
     return dict(id=doc["id"], status=doc["status"], strategy=doc.get("strategy"), by=doc.get("by"), created=doc.get("created"), changes=doc.get("changes"),
                 exit=doc.get("exit"), reason=doc.get("reason"), after_tax_as_logged=a, after_tax_proposed=p,
                 sessions_scored=e.get("sessions_scored"), sessions_better=e.get("sessions_better"), sessions_worse=e.get("sessions_worse"),
+                **({"real_or_noise": {k: e["real_or_noise"].get(k) for k in ("verdict", "sentence")}} if e.get("real_or_noise") else {}),
                 **({"warnings": e["warnings"]} if e.get("warnings") else {}))

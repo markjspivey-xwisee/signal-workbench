@@ -47,6 +47,9 @@ th[data-sort]{cursor:pointer}
 .note{font-size:12px;color:var(--muted);margin-top:8px}
 .warn{border:1px solid var(--bad);border-left-width:4px;border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:13px}
 .warn b{display:block;margin-bottom:2px}.warn p{margin:4px 0 0}
+.verdict{border:1px solid var(--grid);border-left:4px solid var(--muted);border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:13px;background:var(--surface)}
+.verdict b{display:block;margin-bottom:2px}.verdict p{margin:4px 0 0}.verdict .dim{font-size:12px}
+.verdict.better{border-left-color:var(--good)}.verdict.worse{border-left-color:var(--bad)}
 table.heat{width:auto;border-collapse:separate;border-spacing:2px}
 table.heat th,table.heat td{border:0;padding:6px 8px;text-align:right;font-size:12px}
 table.heat td{border-radius:4px;cursor:pointer;min-width:58px;color:var(--ink)}
@@ -69,6 +72,7 @@ table.heat td.none{cursor:default;color:var(--muted)}
 </div>
 <div class="tiles" id="tiles"></div>
 <div class="warn" id="warn" role="status" hidden></div>
+<div class="verdict" id="verdict" role="status" hidden></div>
 <div class="two">
   <div class="card"><h2>What-if</h2><div id="rules"></div>
     <div id="anchorbox" hidden><label class="note" style="display:flex;gap:6px;align-items:flex-start;margin:0"><input type="checkbox" id="anchor"><span>While a rule's sliders are at their configured values, keep each signal's logged decision for that rule</span></label>
@@ -178,6 +182,52 @@ function total(st, rows, exit) {
   for (const r of rows) { const u = usd(st, r, exit); if (u != null) { g += u; f += fee(st, r); n++; } }
   return {gross: g, fees: f, priced: n, net: g - f, after: g - Math.max(g, 0) * M.tax_rate - f};
 }
+/*SHARED-BEGIN  The same arithmetic as stats.py, line for line. The tests run this block under Node and compare. */
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+const afterTax = (gross, fees, rate) => gross - Math.max(gross, 0) * rate - fees;
+const blockLength = n => Math.max(1, Math.round(Math.pow(n, 1 / 3)));
+// sessions: [[gross as logged, fees as logged, gross what-if, fees what-if], ...] in time order
+function bootstrap(sessions, rate, resamples, seed) {
+  const n = sessions.length, block = blockLength(n), draw = rng(seed), out = [];
+  for (let i = 0; i < resamples; i++) {
+    let ga = 0, fa = 0, gb = 0, fb = 0, k = 0;
+    while (k < n) {
+      const start = Math.floor(draw() * n);
+      for (let j = 0; j < block && k < n; j++, k++) { const s = sessions[(start + j) % n]; ga += s[0]; fa += s[1]; gb += s[2]; fb += s[3]; }
+    }
+    out.push(afterTax(gb, fb, rate) - afterTax(ga, fa, rate));
+  }
+  return out.sort((x, y) => x - y);
+}
+function verdictNumbers(sessions, rate, resamples = 2000, seed = 20300107) {
+  const n = sessions.length, add = list => { let t = 0; for (const v of list) t += v; return t; };
+  const [ga, fa, gb, fb] = [0, 1, 2, 3].map(i => add(sessions.map(s => s[i])));
+  const each = sessions.map(s => (s[2] - s[3]) - (s[0] - s[1]));
+  const changed = each.filter(d => Math.abs(d) > 0.005).length;
+  const sumAbs = add(each.map(Math.abs)), squares = add(each.map(d => d * d));
+  const out = {sessions: n, sessions_changed: changed, difference: afterTax(gb, fb, rate) - afterTax(ga, fa, rate),
+    effective_breadth: squares ? sumAbs * sumAbs / squares : 0, top_session_share: squares ? Math.max(...each.map(Math.abs)) / sumAbs : 0,
+    resamples, block: n ? blockLength(n) : 0, low: null, high: null, spread: null};
+  if (!changed) { out.verdict = "no_change"; return out; }
+  const draws = bootstrap(sessions, rate, resamples, seed);
+  out.low = draws[Math.floor(0.025 * resamples)]; out.high = draws[Math.min(resamples - 1, Math.floor(0.975 * resamples))];
+  const mean = add(draws) / draws.length;
+  out.spread = Math.sqrt(add(draws.map(d => (d - mean) * (d - mean))) / draws.length);
+  out.verdict = changed < 5 || out.effective_breadth < 5 ? "insufficient_data" : out.low > 0 ? "better" : out.high < 0 ? "worse" : "noise";
+  return out;
+}
+/*SHARED-END*/
+function verdictText(v) {
+  const range = `95 of 100 resamplings of these sessions put it between ${money(v.low)} and ${money(v.high)}`;
+  const differ = `${v.sessions_changed} of ${v.sessions} sessions differ`;
+  if (v.verdict === "insufficient_data") return ["Insufficient data", `${differ}, and the result rests on about ${v.effective_breadth.toFixed(1)} of them in effect (the largest carries ${Math.round(v.top_session_share * 100)}% of the movement). The after-tax difference of ${money(v.difference)} is not yet a finding (${range}).`];
+  if (v.verdict === "noise") return ["Could be noise", `The after-tax difference is ${money(v.difference)}, but ${range}: a range that includes zero. ${differ}.`];
+  const up = v.verdict === "better";
+  return [`Likely ${up ? "better" : "worse"}, on these sessions`, `The after-tax difference is ${money(v.difference)}, and ${range}: all ${up ? "above" : "below"} zero. ${differ}. A change picked by looking at these same sessions still flatters itself.`];
+}
 function exitIndex(st, a, b, c) { return (a * st.targets.length + b) * st.times.length + c; }
 function exitParts(st, i) { return [Math.floor(i / (st.targets.length * st.times.length)), Math.floor(i / st.times.length) % st.targets.length, i % st.times.length]; }
 function resetStrategy() {
@@ -225,7 +275,7 @@ function draw() {
   for (const c of st.conds) { const el = $("v_" + c.id); if (el) el.textContent = amount(state.vals[c.id], c.unit); }
   for (const r of rows) r._w = whatIf(st, r, state.vals);
   const logged = rows.filter(r => r.o === "taken"), wtaken = rows.filter(r => r._w === "taken");
-  const tl = total(st, logged), tw = total(st, wtaken);
+  const tl = total(st, logged, st.live), tw = total(st, wtaken);     // as logged is always the configured exit: what was traded
   const real = logged.filter(r => r.real != null), realSum = real.reduce((a, r) => a + r.real, 0);
   const unmodelled = rows.filter(r => r.mn).length;
   const tile = (k, n, h, c) => `<div class="tile"><div class="k">${k}</div><div class="n ${c || ""}">${n}</div><div class="h">${h}</div></div>`;
@@ -246,6 +296,14 @@ function draw() {
   }
   $("warn").hidden = !warn.length;
   $("warn").innerHTML = warn.length ? "<b>Read the what-if total with care</b>" + warn.map(w => `<p>${esc(w)}</p>`).join("") : "";
+  // Real or noise: the what-if against the configured setting, session by session.
+  const sdays = [...new Set(rows.map(r => r.d))].sort();
+  const pairs = sdays.map(d => { const a = total(st, logged.filter(r => r.d === d), st.live), b = total(st, wtaken.filter(r => r.d === d)); return [a.gross, a.fees, b.gross, b.fees]; });
+  const v = state.verdict = verdictNumbers(pairs, M.tax_rate);
+  $("verdict").hidden = v.verdict === "no_change";
+  if (v.verdict !== "no_change") { const [head, body] = verdictText(v);
+    $("verdict").className = "verdict " + v.verdict;
+    $("verdict").innerHTML = `<b>Real or noise? ${esc(head)}</b><p>${esc(body)}</p><p class="dim">The what-if against the configured setting, one session at a time: ${v.resamples} resamplings of the sessions in runs of ${v.block}. A model on minute bars, not an account.</p>`; }
   // signals of this range that today's configured values would decide differently from the log
   const base = Object.fromEntries(st.conds.map(c => [c.id, c.value]));
   let stop = 0, admit = 0;
@@ -308,8 +366,8 @@ function lineChart(boxId, labels, series, describe, mark, onPick) {
 
 function drawDays(st, rows) {
   const days = DAYS.filter(d => d >= state.from && d <= state.to);
-  const net = set => days.map(d => total(st, set.filter(r => r.d === d)).net);
-  const a = net(rows.filter(r => r.o === "taken")), b = net(rows.filter(r => r._w === "taken"));
+  const net = (set, exit) => days.map(d => total(st, set.filter(r => r.d === d), exit).net);
+  const a = net(rows.filter(r => r.o === "taken"), st.live), b = net(rows.filter(r => r._w === "taken"));
   const cum = v => { let s = 0; return v.map(x => s += x); };
   const ca = cum(a), cb = cum(b);
   $("daytable").innerHTML = `<thead><tr><th>Session</th><th class="r">As logged</th><th class="r">Running</th><th class="r">What-if</th><th class="r">Running</th></tr></thead><tbody>`

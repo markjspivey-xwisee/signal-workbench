@@ -189,3 +189,28 @@ off to test all history at today's values.
 - The session replay follows the exit as configured: at each mark an open position is valued at the last minute
   close before the mark, and a closed one at its final result.
 - After-tax total = gross, less `tax_rate` of a positive gross, less fees.
+
+## Real or noise
+
+A what-if total is one number from a handful of sessions. Every what-if therefore carries a verdict on its difference
+from the configured setting, on the page, in `what_if`, and in a proposal's evidence.
+
+- The comparison is **paired**: the same sessions and the same signals, as logged under the configured exit against
+  the what-if. The unit is the session.
+- The sessions are resampled 2,000 times in short runs of neighbours (a circular block bootstrap, run length the cube
+  root of the number of sessions), so a good or bad week stays together. Each resampling gives an after-tax
+  difference; the middle 95% of them is the interval.
+- **Effective breadth** says how many sessions the result rests on: the squared sum of the per-session differences
+  (in absolute value) over the sum of their squares. Twenty equal sessions give 20. One session carrying everything
+  gives 1.
+
+| Verdict | When |
+|---|---|
+| `no_change` | no session differs |
+| `insufficient_data` | fewer than 5 sessions differ, or the effective breadth is under 5: a few sessions carry it |
+| `better` / `worse` | the 95% interval lies wholly above / below zero |
+| `noise` | the interval includes zero |
+
+The resampling is seeded, so the same data gives the same verdict on every run, and the page and Python agree to the
+last digit. The verdict judges these sessions only. It cannot see that a change was picked by looking at them: for
+that, keep sessions back and read the forward ledger.

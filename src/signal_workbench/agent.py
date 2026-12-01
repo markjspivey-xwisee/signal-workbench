@@ -57,7 +57,10 @@ TOOLS = [
                                                        "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": {"type": "integer", "minimum": 0}},
                       "additionalProperties": False}),
     dict(name="what_if", description="Score a change against the log without saving anything: totals as logged and as proposed (after spread, fees and the tax test), "
-                                     "and how many signals change outcome. A rule whose thresholds you do not change keeps each signal's logged decision.",
+                                     "and how many signals change outcome. A rule whose thresholds you do not change keeps each signal's logged decision. "
+                                     "`real_or_noise` is the verdict on the difference: `better` or `worse` (a 95% interval from resampling the sessions that "
+                                     "excludes zero), `noise` (it includes zero), or `insufficient_data` (a few sessions carry the result). Report the verdict "
+                                     "with the total, never the total alone.",
          inputSchema={"type": "object", "properties": {"strategy": TEXT, "values": VALUES, "exit": EXIT, "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
                                                        "to": {"type": "string", "description": "last session, YYYY-MM-DD"},
                                                        "by_session": {"type": "boolean", "description": "also return the net result of every session (default false)"}},

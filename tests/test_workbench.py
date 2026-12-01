@@ -7,11 +7,16 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import io
+import os
+import random
+import shutil
+import subprocess
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
-from signal_workbench import agent, cli, config, dataset, graph, proposals, sample, whatif
+from signal_workbench import agent, cli, config, dataset, graph, proposals, sample, stats, whatif
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
 
@@ -19,6 +24,98 @@ NY = ZoneInfo("America/New_York")
 BASE = {"sources": {"signals": "signals.csv"},
         "strategy": [{"name": "S", "side": "short", "exit": {"stop_pct": 20, "time": "15:55"},
                       "rule": [{"key": "spread", "column": "spread_pct", "op": "<=", "value": 1.0, "min": 0, "max": 5}]}]}
+
+
+NODE = os.environ.get("SIGNAL_WORKBENCH_NODE") or shutil.which("node")
+
+
+def run_js(expression, payload):
+    """Evaluate `expression` under Node with the page's shared block loaded and `payload` as INPUT. The page and
+    Python must agree to the last digit, so the page's own code is what runs here, cut out of the template."""
+    page = (Path(dataset.__file__).parent / "template.html").read_text(encoding="utf-8")
+    shared = page.split("/*SHARED-BEGIN", 1)[1].split("*/", 1)[1].split("/*SHARED-END*/")[0]
+    script = shared + "\nconst INPUT = JSON.parse(require('fs').readFileSync(0, 'utf8'));\nprocess.stdout.write(JSON.stringify(" + expression + "));\n"
+    done = subprocess.run([NODE, "-e", script], input=json.dumps(payload), capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise AssertionError(done.stderr)
+    return json.loads(done.stdout)
+
+
+PAGE_STUB = r"""
+// A stand-in for the browser: every element remembers what is written to it and accepts every call.
+const ELEMENTS = {};
+const blank = () => new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ? () => "" : k in t ? t[k] : (t[k] = blank()), set: (t, k, v) => (t[k] = v, true), apply: () => blank()});
+const document = {getElementById: id => ELEMENTS[id] || (ELEMENTS[id] = blank()), addEventListener() {}, createElement: () => blank()};
+const location = {hash: HASH, href: ""}, history = {replaceState() {}}, navigator = {};
+"""
+
+
+def run_page(page, expression, view=None):
+    """Run a built page's own script under Node against a stand-in for the browser, then evaluate `expression` in the
+    page's scope. `view` is what the page keeps after "#" in its address: strategy, sessions, sliders, exit."""
+    script = page.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    address = "" if view is None else "#" + urllib.parse.quote(json.dumps(view))
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "page.js"
+        file.write_text(f"const HASH = {json.dumps(address)};\n{PAGE_STUB}\n{script}\nprocess.stdout.write(JSON.stringify({expression}));\n", encoding="utf-8")
+        done = subprocess.run([NODE, str(file)], capture_output=True, text=True, encoding="utf-8", timeout=180)
+    if done.returncode:
+        raise AssertionError(done.stderr[-3000:])
+    return json.loads(done.stdout)
+
+
+needs_node = unittest.skipUnless(NODE, "Node.js is not installed: the page's arithmetic is not compared with Python's (set SIGNAL_WORKBENCH_NODE)")
+
+
+class RealOrNoise(unittest.TestCase):
+    @staticmethod
+    def sessions(differences, base=100.0):
+        return [(base, 10.0, base + d, 10.0) for d in differences]
+
+    def test_the_four_verdicts(self):
+        rnd = random.Random(1)
+        steady = stats.verdict(self.sessions([50 + rnd.gauss(0, 20) for _ in range(30)]), 0.3)[0]
+        self.assertEqual(steady["verdict"], "better")
+        self.assertTrue(0 < steady["interval_95"][0] < steady["difference_after_tax"] < steady["interval_95"][1])
+        self.assertGreater(steady["effective_breadth"], 20)
+        self.assertEqual(stats.verdict(self.sessions([-50 + rnd.gauss(0, 20) for _ in range(30)]), 0.3)[0]["verdict"], "worse")
+        mixed = stats.verdict(self.sessions([rnd.gauss(2, 80) for _ in range(30)]), 0.3)[0]
+        self.assertEqual(mixed["verdict"], "noise")
+        self.assertTrue(mixed["interval_95"][0] < 0 < mixed["interval_95"][1])
+        # one session carries it: a large total, and still not a finding
+        lucky = stats.verdict(self.sessions([0.0] * 12 + [5000.0] + [1.0, 2.0, 1.0, 3.0, 2.0, 1.0, 2.0]), 0.3)[0]
+        self.assertEqual(lucky["verdict"], "insufficient_data")
+        self.assertLess(lucky["effective_breadth"], 2)
+        self.assertGreater(lucky["top_session_share"], 0.9)
+        self.assertIn("Insufficient data", lucky["sentence"])
+        few = stats.verdict(self.sessions([40.0, 50.0, 45.0] + [0.0] * 20), 0.3)[0]
+        self.assertEqual((few["verdict"], few["sessions_changed"]), ("insufficient_data", 3))
+        same = stats.verdict(self.sessions([0.0] * 10), 0.3)[0]
+        self.assertEqual((same["verdict"], same["interval_95"]), ("no_change", None))
+        self.assertEqual(stats.verdict([], 0.3)[0]["verdict"], "no_change")
+
+    def test_it_is_the_same_answer_every_time(self):
+        s = self.sessions([random.Random(2).gauss(10, 50) for _ in range(25)])
+        self.assertEqual(stats.verdict(s, 0.3), stats.verdict(s, 0.3))
+        self.assertEqual(len(stats.bootstrap(s, 0.3, resamples=100)), 100)
+        self.assertEqual([stats.block_length(n) for n in (1, 8, 27, 64)], [1, 2, 3, 4])
+        self.assertEqual(stats.breadth([1.0] * 20), (20.0, 0.05))
+
+    def test_the_tax_is_on_the_total_not_on_each_session(self):
+        # a gain in one session and the same loss in the next: nothing to tax, so the difference is the plain one
+        v = stats.numbers([(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, -100.0, 0.0)] * 5, 0.3)
+        self.assertEqual(v["difference"], 0.0)
+
+    @needs_node
+    def test_the_page_computes_the_same_numbers(self):
+        draw = stats.rng(20300107)
+        self.assertEqual(run_js("(() => { const r = rng(INPUT); return [r(), r(), r(), r(), r()]; })()", 20300107), [draw() for _ in range(5)])
+        rnd = random.Random(3)
+        for n in (1, 2, 7, 20, 41):
+            s = [(rnd.gauss(100, 300), abs(rnd.gauss(20, 10)), rnd.gauss(120, 300), abs(rnd.gauss(25, 10))) for _ in range(n)]
+            if n == 7:
+                s = [(a, b, a, b) for a, b, _c, _d in s]                       # nothing changes
+            self.assertEqual(run_js("verdictNumbers(INPUT, 0.3)", s), stats.numbers(s, 0.3), n)
 
 
 class Model(unittest.TestCase):
@@ -293,10 +390,16 @@ class WhatIf(unittest.TestCase):
         e = whatif.evaluate(self.cfg, self.data, "Gap fade")
         self.assertEqual((e["newly_taken"], e["newly_stopped"], e["changed"]), (0, 0, {}))
         self.assertEqual(e["as_logged"], e["proposed"])
+        self.assertEqual(e["real_or_noise"]["verdict"], "no_change")
 
     def test_a_loosened_rule_lets_through_only_what_passes_the_others(self):
         st = self.cfg.strategy("Gap fade")
         e = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 4})
+        v = e["real_or_noise"]
+        self.assertIn(v["verdict"], ("better", "worse", "noise", "insufficient_data"))
+        self.assertAlmostEqual(v["difference_after_tax"], e["proposed"]["after_tax"] - e["as_logged"]["after_tax"], places=1)
+        self.assertEqual(v["sessions"], e["sessions_scored"])
+        self.assertTrue(v["interval_95"][0] <= v["interval_95"][1] and v["sentence"])
         stopped = [r for r in self.data["rows"] if r["o"] == "spread" and self.cfg.strategies[r["s"]] is st]
         self.assertTrue(stopped and 0 < e["newly_taken"] <= len(stopped))
         for row in stopped:                                   # a signal the spread rule stopped never met the fee rule: it is tested now
@@ -305,6 +408,24 @@ class WhatIf(unittest.TestCase):
         tight = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 0.1})
         self.assertTrue(tight["newly_stopped"] > 0 and tight["newly_taken"] == 0)
         self.assertEqual(sum(tight["changed"].values()), tight["newly_stopped"] + sum(n for k, n in tight["changed"].items() if not k.startswith("taken")))
+
+    @needs_node
+    def test_the_page_agrees_with_python(self):
+        """The page's own script, run on the sample: totals and the verdict of a what-if equal Python's."""
+        page = dataset.render(self.data)
+        days = self.data["meta"]["sessions"]
+        for name, values, exit in (("Gap fade", {"spread": 4.0}, None), ("Gap fade", {"fee_cap": 0.5}, {"stop_pct": 40}), ("Breakout", {"momentum.gap": 10.0}, None)):
+            st = self.cfg.strategy(name)
+            view = dict(s=name, vals=values, **{"from": days[0], "to": days[-1]}, **({"exit": whatif.exit_index(st, exit)} if exit else {}))
+            got = run_page(page, "(() => { const st = S[state.s], rows = inRange(); return {v: state.verdict, "
+                           "logged: total(st, rows.filter(r => r.o === 'taken'), st.live), now: total(st, rows.filter(r => r._w === 'taken'))}; })()", view)
+            want = whatif.evaluate(self.cfg, self.data, name, values, exit)
+            for side, key in (("logged", "as_logged"), ("now", "proposed")):
+                self.assertEqual((got[side]["priced"], round(got[side]["after"], 2)), (want[key]["modelled"], want[key]["after_tax"]), (name, side))
+            rows = [r for r in self.data["rows"] if r["s"] == self.cfg.strategies.index(st)]
+            was, now = [r for r in rows if r["o"] == "taken"], [r for r in rows if whatif.outcome(st, r, values) == "taken"]
+            pairs = whatif.paired(self.cfg, st, was, now, whatif.exit_index(st, exit), sorted({r["d"] for r in rows}))
+            self.assertEqual(got["v"], stats.numbers(pairs, self.cfg.tax_rate), name)
 
     def test_marks_and_stopped_without_a_figure(self):
         st = self.cfg.strategy("Gap fade")

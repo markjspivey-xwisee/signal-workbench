@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+from . import stats
 from .config import Config, ConfigError, Strategy, clock, parse_clock
 
 
@@ -65,23 +66,45 @@ def exit_index(st: Strategy, exit=None):
     return (st.stops.index(stop) * len(st.targets) + st.targets.index(target)) * len(st.times) + st.times.index(time)
 
 
-def total(config: Config, st: Strategy, rows, index=None):
-    """Signals, how many have a modelled result, and the gross, fees, net and after-tax dollars of those."""
-    index = st.live_index if index is None else index
+def dollars(config: Config, st: Strategy, row, index=None):
+    """(gross after the spread, fee) of one signal under an exit, in dollars; None when it has no modelled result."""
+    g = row["gx"][st.live_index if index is None else index] if "gx" in row else None
+    if g is None:
+        return None
+    size = st.notional * row.get("w", 1)
+    spread = measure(row, config.spread_column)
+    fee = measure(row, config.fee_column)
+    return ((g / 10000 - (st.default_spread_pct if spread is None else spread) / 100) * size,
+            (st.default_fee_pct if fee is None else fee) / 100 * size)
+
+
+def sums(config: Config, st: Strategy, rows, index=None):
+    """(gross, fees, how many have a modelled result), unrounded."""
     gross = fees = 0.0
     modelled = 0
     for row in rows:
-        g = row["gx"][index] if "gx" in row else None
-        if g is None:
-            continue
-        size = st.notional * row.get("w", 1)
-        spread = measure(row, config.spread_column)
-        fee = measure(row, config.fee_column)
-        gross += (g / 10000 - (st.default_spread_pct if spread is None else spread) / 100) * size
-        fees += (st.default_fee_pct if fee is None else fee) / 100 * size
-        modelled += 1
+        one = dollars(config, st, row, index)
+        if one is not None:
+            gross += one[0]
+            fees += one[1]
+            modelled += 1
+    return gross, fees, modelled
+
+
+def total(config: Config, st: Strategy, rows, index=None):
+    """Signals, how many have a modelled result, and the gross, fees, net and after-tax dollars of those."""
+    gross, fees, modelled = sums(config, st, rows, index)
     return dict(signals=len(rows), modelled=modelled, gross=round(gross, 2), fees=round(fees, 2), net=round(gross - fees, 2),
                 after_tax=round(gross - max(gross, 0.0) * config.tax_rate - fees, 2))
+
+
+def paired(config: Config, st: Strategy, was, now, index, days):
+    """One (gross as logged, fees as logged, gross what-if, fees what-if) per session: what stats.verdict() reads."""
+    out = []
+    for day in days:
+        a, b = sums(config, st, [r for r in was if r["d"] == day]), sums(config, st, [r for r in now if r["d"] == day], index)
+        out.append((a[0], a[1], b[0], b[1]))
+    return out
 
 
 def check_values(st: Strategy, values):
@@ -139,10 +162,10 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
     after = [(r, outcome(st, r, values, hold)) for r in rows]
     was = [r for r in rows if r["o"] == "taken"]
     now = [r for r, o in after if o == "taken"]
-    sessions = []
-    for day in sorted({r["d"] for r in rows}):
-        a, b = total(config, st, [r for r in was if r["d"] == day]), total(config, st, [r for r in now if r["d"] == day], index)
-        sessions.append(dict(session=day, as_logged_net=a["net"], proposed_net=b["net"]))
+    days = sorted({r["d"] for r in rows})
+    pairs = paired(config, st, was, now, index, days)
+    sessions = [dict(session=day, as_logged_net=round(p[0] - p[1], 2), proposed_net=round(p[2] - p[3], 2)) for day, p in zip(days, pairs)]
+    real_or_noise, _ = stats.verdict(pairs, config.tax_rate)
     warn = warnings(config, st, was, now, index)
     moved = {}
     for r, o in after:
@@ -156,7 +179,8 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 newly_taken=sum(1 for r, o in after if o == "taken" and r["o"] != "taken"),
                 newly_stopped=sum(1 for r, o in after if o != "taken" and r["o"] == "taken"), changed=moved,
                 sessions_better=sum(1 for s in sessions if s["proposed_net"] > s["as_logged_net"] + 0.005),
-                sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), **({"by_session": sessions} if by_session else {}),
+                sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), real_or_noise=real_or_noise,
+                **({"by_session": sessions} if by_session else {}),
                 **({"warnings": warn} if warn else {}),
                 after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",
                 caution="Scored on the same sessions the change was chosen from. This is a model on minute bars, not an account.")
