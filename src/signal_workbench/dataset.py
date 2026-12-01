@@ -13,9 +13,40 @@ from .model import grid_returns, path
 from .sources import cached, make
 
 MARKER = "/*__WORKBENCH_DATA__*/null"
+HELD = "held back: this session is kept out of every what-if (see [model] hold_back)"
 
 
-def collect(config: Config, log=lambda message: None):
+def hide(data):
+    """The same build with the held-back sessions closed to what-ifs. A signal taken there keeps its result under the
+    configured exit and nothing else; a signal not taken there keeps no modelled result at all. So neither the page
+    nor a connected session can score a change on those sessions, however it asks."""
+    held = set(data["meta"].get("held_back") or ())
+    if not held:
+        return data                                           # nothing is held back: nothing to close
+    rows = []
+    for r in data["rows"]:
+        if r["d"] in held:
+            r = dict(r)
+            live = data["strategies"][r["s"]]["live"]
+            if r["o"] == "taken":
+                if "gx" in r:
+                    r["gx"] = [v if i == live else None for i, v in enumerate(r["gx"])]
+            elif "gx" in r:
+                del r["gx"]
+                r.pop("p", None)
+                r["mn"] = HELD
+        rows.append(r)
+    return dict(data, meta=dict(data["meta"], revealed=False), rows=rows)
+
+
+def collect(config: Config, log=lambda message: None, reveal=False):
+    """Everything the page and the tools read. With a hold-back configured, `reveal=True` returns the held-back
+    sessions in full: only the one-time scoring of a proposal and the forward ledger ask for that."""
+    data = _collect(config, log)
+    return data if reveal else hide(data)
+
+
+def _collect(config: Config, log):
     for note in config.applied:
         log(note)
     signals = list(make("signals", config.signals, config).signals())
@@ -48,6 +79,10 @@ def collect(config: Config, log=lambda message: None):
             if pnl is not None:
                 real[t.signal_id] = round(real.get(t.signal_id, 0.0) + pnl, 2)
 
+    held = sorted(by_day)[-config.hold_back:] if config.hold_back else []
+    if held:
+        log(f"held back: the last {len(held)} session(s), {held[0]} to {held[-1]}, are kept out of every what-if" if len(held) < len(by_day)
+            else f"held back: [model] hold_back = {config.hold_back} covers every session, so no what-if can be scored")
     rows, columns, modelled_days = [], collections.defaultdict(set), set()
     for day in sorted(by_day):
         items = sorted(by_day[day], key=lambda x: (x[0], x[1].id))
@@ -98,6 +133,8 @@ def collect(config: Config, log=lambda message: None):
                         row["mn"] = "no minute bars between the signal and the time exit"
             if s.id in real:
                 row["real"] = real[s.id]
+            if day in held:
+                row["hb"] = 1
             rows.append(row)
     log(f"{len(rows)} signals over {len(by_day)} session(s); {sum(1 for r in rows if 'gx' in r)} with a modelled result; {len(real)} with a real result")
 
@@ -120,7 +157,8 @@ def collect(config: Config, log=lambda message: None):
     meta = dict(title=config.title, generated=dt.datetime.now(config.timezone).isoformat(timespec="seconds"), timezone=str(config.timezone),
                 replay_step=config.replay_step, price_check=config.price_check,
                 tax_rate=config.tax_rate, fee_column=config.fee_column, spread_column=config.spread_column, sessions=sorted(by_day),
-                modelled_sessions=sorted(modelled_days), has_bars=bars_source is not None, has_trades=trades_source is not None, version=__version__)
+                modelled_sessions=sorted(modelled_days), has_bars=bars_source is not None, has_trades=trades_source is not None, version=__version__,
+                held_back=held, revealed=True)
     return dict(meta=meta, strategies=strategies, rows=rows)
 
 

@@ -70,6 +70,7 @@ default_spread_pct = 0.0
 price_check = 2.0              # see "Price check" above; 0 = off
 replay_step = 5                # minutes between the marks of the session replay
 cache = ".workbench-cache"     # minute bars already read are kept here and reused while their source file is unchanged; false = keep nothing
+hold_back = 0                  # keep the last N sessions out of every what-if: see "Sessions held back"
 
 [sources.signals]
 path = "signals.csv"           # adapter = "csv" is the default
@@ -189,6 +190,25 @@ off to test all history at today's values.
 - The session replay follows the exit as configured: at each mark an open position is valued at the last minute
   close before the mark, and a closed one at its final result.
 - After-tax total = gross, less `tax_rate` of a positive gross, less fees.
+
+## Sessions held back
+
+A threshold tuned on the sessions it is scored on looks better than it is. `[model] hold_back = 5` keeps the last
+five sessions out of every what-if, and it is enforced, not a promise:
+
+- In those sessions a signal that was taken keeps its result under the configured exit and nothing else. A signal
+  that was not taken keeps no modelled result at all. The page and the agent tools are given the data in that form,
+  so no slider, exit, grid or tool can score a change there.
+- On the page the held-back sessions still show as logged, marked "(held back)", and count as logged in every total.
+- `what_if` leaves them out and says how many it left out. The verdict covers the other sessions only.
+- When a change is **proposed**, it is scored on the held-back sessions once and the score is stored with the
+  proposal. `proposals list` and `proposals show` print it for the person deciding. A connected session is told only
+  that it was scored: a proposer who could read the score could fit the sessions that were kept back.
+- Each proposal for a strategy scored on the same held-back sessions is counted ("look number 3"). Every look spends
+  some of their honesty.
+
+The window rolls: as new sessions arrive, the oldest held-back one opens. The forward ledger is not affected; it
+always covers every session.
 
 ## Real or noise
 

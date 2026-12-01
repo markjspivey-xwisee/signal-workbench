@@ -73,6 +73,7 @@ table.heat td.none{cursor:default;color:var(--muted)}
 <div class="tiles" id="tiles"></div>
 <div class="warn" id="warn" role="status" hidden></div>
 <div class="verdict" id="verdict" role="status" hidden></div>
+<div class="note" id="heldnote" style="margin:-6px 0 14px" hidden></div>
 <div class="two">
   <div class="card"><h2>What-if</h2><div id="rules"></div>
     <div id="anchorbox" hidden><label class="note" style="display:flex;gap:6px;align-items:flex-start;margin:0"><input type="checkbox" id="anchor"><span>While a rule's sliders are at their configured values, keep each signal's logged decision for that rule</span></label>
@@ -123,7 +124,7 @@ const cls = v => v == null || Math.round(v) === 0 ? "" : v > 0 ? "pos" : "neg";
 const num = v => v == null ? "" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(Math.abs(v) >= 1e7 ? 0 : 1) + "M" : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
 const amount = (v, unit) => unit === "clock" ? (v == null ? "" : clock(Math.round(v))) : unit === "$" ? "$" + num(v) : num(v) + (unit || "");
 const clock =m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
-const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5;
+const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5, HELD = M.held_back || [];
 for (const st of S) st.conds = st.rules.flatMap(r => r.conds);
 const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
 let timer = null;
@@ -156,6 +157,7 @@ function test(rule, r, vals) {
 // change over time, and a signal decided under an older limit keeps that decision until the rule's slider is moved.
 // So with every slider at its configured value, what-if equals as logged.
 function whatIf(st, r, vals, anchor = state.anchor) {
+  if (r.hb) return r.o;                                  // a held-back session: no what-if reaches it
   const held = rule => anchor && rule.conds.every(c => vals[c.id] === c.value);
   for (const rule of st.rules) {
     if (held(rule)) { if (r.o === rule.key) return rule.key; }
@@ -171,7 +173,7 @@ function whatIf(st, r, vals, anchor = state.anchor) {
 function size(st, r) { return st.notional * (r.w ?? 1); }
 function usd(st, r, exit) {
   if (!r.gx) return null;
-  const g = r.gx[exit ?? state.exit];
+  const g = r.gx[r.hb ? st.live : exit ?? state.exit];   // a held-back session keeps the configured exit
   if (g == null) return null;
   const spread = measure(r, M.spread_column) ?? st.spread;
   return (g / 10000 - spread / 100) * size(st, r);
@@ -261,8 +263,8 @@ function drawControls() {
     <div><label for="xe">Close at</label><select id="xe">${opt(st.times, c, v => v)}</select></div>`;
   const outs = [...new Set(ROWS.filter(r => r.s === state.s).map(r => r.o))].sort();
   $("fo").innerHTML = `<option value="">Any outcome</option>` + outs.map(o => `<option value="${esc(o)}"${o === state.fo ? " selected" : ""}>${esc(label(st, o))}</option>`).join("");
-  $("from").innerHTML = DAYS.map(d => `<option${d === state.from ? " selected" : ""}>${d}</option>`).join("");
-  $("to").innerHTML = DAYS.map(d => `<option${d === state.to ? " selected" : ""}>${d}</option>`).join("");
+  const dayOption = sel => DAYS.map(d => `<option value="${d}"${d === sel ? " selected" : ""}>${d}${HELD.includes(d) ? " (held back)" : ""}</option>`).join("");
+  $("from").innerHTML = dayOption(state.from); $("to").innerHTML = dayOption(state.to);
   const copt = sel => st.conds.map(c => { const r = st.rules.find(r => r.conds.includes(c));
     return `<option value="${esc(c.id)}"${c.id === sel ? " selected" : ""}>${esc(r.conds.length > 1 ? r.label + ": " + c.label : c.label)}</option>`; }).join("");
   $("gridcard").hidden = st.conds.length < 2;
@@ -287,7 +289,7 @@ function draw() {
     + (M.has_trades ? tile("Real result", real.length ? money(realSum) : "–", real.length + " of " + logged.length + " taken signals matched", real.length ? cls(realSum) : "") : "");
   // What the what-if total hides: signals the selected exit cannot apply to, and newly taken signals nobody quoted.
   const warn = [];
-  const left = wtaken.filter(r => r.gx && r.gx[state.exit] == null && r.gx[st.live] != null);
+  const left = wtaken.filter(r => !r.hb && r.gx && r.gx[state.exit] == null && r.gx[st.live] != null);
   if (left.length) warn.push(`${left.length} of the ${wtaken.length} what-if taken signals have no result under the selected exit: they came at or after its closing time, or no bar followed them before it. They are left out of the totals here, not counted as zero. Under the configured exit those ${left.length} net ${money(total(st, left, st.live).net)}.`);
   const fresh = wtaken.filter(r => r.o !== "taken" && usd(st, r) != null);
   for (const [col, word, dflt] of [[M.spread_column, "spread", st.spread], [M.fee_column, "fee", st.fee]]) {
@@ -297,7 +299,10 @@ function draw() {
   $("warn").hidden = !warn.length;
   $("warn").innerHTML = warn.length ? "<b>Read the what-if total with care</b>" + warn.map(w => `<p>${esc(w)}</p>`).join("") : "";
   // Real or noise: the what-if against the configured setting, session by session.
-  const sdays = [...new Set(rows.map(r => r.d))].sort();
+  const sdays = [...new Set(rows.filter(r => !r.hb).map(r => r.d))].sort();
+  const heldIn = HELD.filter(d => d >= state.from && d <= state.to);
+  $("heldnote").hidden = !heldIn.length;
+  $("heldnote").textContent = heldIn.length ? `${heldIn.length} of these sessions (${heldIn[0]}${heldIn.length > 1 ? " to " + heldIn[heldIn.length - 1] : ""}) ${heldIn.length === 1 ? "is" : "are"} held back: no slider or exit changes ${heldIn.length === 1 ? "it" : "them"}, and ${heldIn.length === 1 ? "it counts" : "they count"} as logged in every total. A proposed change is scored on the held-back sessions once, for the person deciding.` : "";
   const pairs = sdays.map(d => { const a = total(st, logged.filter(r => r.d === d), st.live), b = total(st, wtaken.filter(r => r.d === d)); return [a.gross, a.fees, b.gross, b.fees]; });
   const v = state.verdict = verdictNumbers(pairs, M.tax_rate);
   $("verdict").hidden = v.verdict === "no_change";

@@ -59,6 +59,11 @@ Every `what_if` answer, and the evidence of every proposal, carries `real_or_noi
 sessions, and how many sessions the result rests on. `proposals list` prints it under each proposal. See "Real or
 noise" in [data-contract.md](data-contract.md).
 
+With `[model] hold_back = N` the last N sessions are closed to every tool: `what_if` leaves them out, and a signal
+not taken there has no modelled result to read. A proposal is scored on them once. The score is kept in the proposal
+file and printed by `proposals list` and `proposals show`; the `propose` and `proposals` tools say only that it was
+scored. See "Sessions held back" in [data-contract.md](data-contract.md).
+
 A `what_if` answer, and the evidence of a proposal, carries a `warnings` list when the total hides something: signals
 left out because the chosen exit closes before they came, or newly taken signals with no spread or fee figure, charged
 the default. A result with warnings is not yet a finding. `proposals list` prints them under the proposal.

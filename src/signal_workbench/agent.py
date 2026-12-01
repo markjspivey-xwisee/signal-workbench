@@ -95,7 +95,7 @@ class Workbench:
         self.path = Path(config_path).resolve()
         self.read_only = read_only                           # no `propose` tool: a session can look, and nothing else
         self.lock = threading.Lock()
-        self.stamp = self.config = self.data = None
+        self.stamp = self.config = self.data = self.full = None   # `full` holds the held-back sessions: no tool returns it
 
     def _files(self):
         files = [self.path]
@@ -138,7 +138,8 @@ class Workbench:
             stamp = self.signature()
             if self.data is None or stamp != self.stamp:
                 self.config = config_mod.load(self.path)
-                self.data = dataset.collect(self.config)
+                self.full = dataset.collect(self.config, reveal=True)
+                self.data = dataset.hide(self.full)
                 self.stamp = self.signature()
             return self.config, self.data
 
@@ -149,6 +150,10 @@ class Workbench:
                    first=(data["meta"]["sessions"] or [None])[0], last=(data["meta"]["sessions"] or [None])[-1]), tax_rate=cfg.tax_rate,
                    money="gross is after the spread; net = gross less fees; after_tax = gross, less tax_rate of a positive gross, less fees",
                    approved_changes_in_force=list(cfg.applied), strategies=[])
+        held = data["meta"].get("held_back") or []
+        if held:
+            out["held_back"] = dict(sessions=len(held), first=held[0], last=held[-1], note="Kept out of every what-if: a signal not taken there has no modelled "
+                                    "result, and `what_if` leaves these sessions out. A proposal is scored on them once, for the person deciding.")
         for i, st in enumerate(cfg.strategies):
             rows = [r for r in data["rows"] if r["s"] == i]
             counts = {}
@@ -207,14 +212,15 @@ class Workbench:
             raise RpcError(-32602, "this server is read-only: there is no 'propose' tool")
         if name == "propose":
             cfg, data = self.fresh()
-            doc = proposals.submit(cfg, data, args.get("strategy"), args.get("changes"), args.get("exit"), args.get("reason", ""), args.get("by") or client)
+            doc = proposals.submit(cfg, data, args.get("strategy"), args.get("changes"), args.get("exit"), args.get("reason", ""), args.get("by") or client,
+                                   full=self.full)
             return dict(recorded=proposals.summary(doc), next="Nothing has changed. A person decides with: signal-workbench proposals approve|reject " + doc["id"])
         if name == "proposals":
             cfg, _ = self.fresh()
             return [dict(proposals.summary(d), decision=d.get("decision")) for d in proposals.read_all(cfg, args.get("status"))]
         if name == "forward":
-            _, data = self.fresh()
-            return proposals.forward(config_mod.load(self.path, approved=False), data)
+            self.fresh()
+            return proposals.forward(config_mod.load(self.path, approved=False), self.full)
         raise RpcError(-32602, f"unknown tool {name!r}")
 
     def read(self, uri):
@@ -224,7 +230,7 @@ class Workbench:
             cfg, data = self.fresh()
             return "text/turtle", graph.to_turtle(graph.triples(cfg, data))
         if uri == "workbench://proposals":
-            return "application/json", json.dumps(proposals.read_all(self.fresh()[0]), indent=1)
+            return "application/json", json.dumps([proposals.public(d) for d in proposals.read_all(self.fresh()[0])], indent=1)
         raise RpcError(-32002, f"unknown resource {uri!r}")
 
 

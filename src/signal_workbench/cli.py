@@ -88,17 +88,22 @@ def main(argv=None):
             if args.action == "list":
                 found = proposals.read_all(cfg)
                 for d in found:
-                    s = proposals.summary(d)
+                    s = proposals.summary(d, private=True)
                     print(f"{s['id']}  {s['status']:9}  {s['strategy']}: {s['changes'] or ''} {s['exit'] or ''}  after-tax {s['after_tax_as_logged']} -> {s['after_tax_proposed']}  by {s['by']}")
                     if s.get("real_or_noise"):
                         print(f"    real or noise: {s['real_or_noise']['sentence']}")
                     for w in s.get("warnings", ()):
                         print(f"    warning: {w}")
+                    h = s.get("held_back")
+                    if h:
+                        print(f"    held-back sessions ({h['sessions']}, {h['first']} to {h['last']}): after-tax {h['as_logged_after_tax']} -> {h['with_change_after_tax']}, "
+                              f"difference {h['difference']:+,.2f}; better {h['sessions_better']}, worse {h['sessions_worse']} [{h['verdict'].replace('_', ' ')}]; "
+                              f"look number {h['look']} at these sessions")
                 if not found:
                     print("no proposals")
                 return 0
             if args.action == "forward":
-                found = proposals.forward(config_mod.load(args.config, approved=False), dataset.collect(cfg))["approved"]
+                found = proposals.forward(config_mod.load(args.config, approved=False), dataset.collect(cfg, reveal=True))["approved"]
                 usd = lambda v: "n/a" if v is None else f"{v:+,.2f}"
                 for e in found:
                     what = ", ".join([f"{k} = {v:g}" for k, v in e["changes"].items()] + (["exit " + json.dumps(e["exit"])] if e["exit"] else []))

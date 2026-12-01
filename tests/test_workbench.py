@@ -527,6 +527,78 @@ class WhatIf(unittest.TestCase):
         self.assertAlmostEqual(second["seen"]["difference"], two["evidence"]["proposed"]["after_tax"] - two["evidence"]["as_logged"]["after_tax"], places=2)
         self.assertEqual(cli.main(["proposals", toml, "forward"]), 0)
 
+    def hold(self, n=2):
+        toml = self.folder / "workbench.toml"
+        toml.write_text(toml.read_text(encoding="utf-8") + f"\n[model]\nhold_back = {n}\n", encoding="utf-8")
+        return config.load(toml)
+
+    def test_hold_back_closes_the_last_sessions_to_what_ifs(self):
+        cfg = self.hold(2)
+        notes = []
+        full, data = dataset.collect(cfg, reveal=True), dataset.collect(cfg, notes.append)
+        days = data["meta"]["sessions"]
+        self.assertEqual((data["meta"]["held_back"], data["meta"]["revealed"], full["meta"]["revealed"]), (days[-2:], False, True))
+        self.assertTrue(any("held back: the last 2 session(s)" in n for n in notes))
+        st = cfg.strategy("Gap fade")
+        for r in data["rows"]:
+            if r["d"] in days[-2:]:
+                self.assertEqual(r["hb"], 1)
+                live = cfg.strategies[r["s"]].live_index
+                if r["o"] == "taken":
+                    self.assertTrue(all(v is None for i, v in enumerate(r.get("gx", ())) if i != live), "a taken signal keeps the configured exit only")
+                else:
+                    self.assertTrue("gx" not in r and "p" not in r, "a signal not taken there has nothing to score")
+            else:
+                self.assertNotIn("hb", r)
+        self.assertEqual([r for r in full["rows"] if "hb" not in r], [r for r in data["rows"] if "hb" not in r])
+        self.assertTrue(any("gx" in r and r["o"] != "taken" for r in full["rows"] if r.get("hb")), "revealed, they are whole")
+        e = whatif.evaluate(cfg, data, "Gap fade", {"spread": 4})
+        self.assertEqual((e["sessions_scored"], e["last"], e["held_back"]["sessions"]), (4, days[3], 2))
+        self.assertEqual(e, whatif.evaluate(cfg, full, "Gap fade", {"spread": 4}), "what-ifs leave them out whichever data they are given")
+        for mode in ("only", "include"):
+            with self.assertRaisesRegex(ValueError, "reveal=True"):
+                whatif.evaluate(cfg, data, "Gap fade", {"spread": 4}, held_back=mode)
+        only, both = (whatif.evaluate(cfg, full, "Gap fade", {"spread": 4}, held_back=m) for m in ("only", "include"))
+        self.assertEqual((only["sessions_scored"], only["first"], both["sessions_scored"]), (2, days[4], 6))
+        self.assertEqual(both["newly_taken"], e["newly_taken"] + only["newly_taken"])
+        with self.assertRaisesRegex(config.ConfigError, "hold_back"):
+            config.parse({**BASE, "model": {"hold_back": 1.5}})
+        self.assertEqual(st.name, "Gap fade")
+
+    def test_a_proposal_is_scored_once_on_the_held_back_sessions(self):
+        cfg = self.hold(2)
+        full = dataset.collect(cfg, reveal=True)
+        data = dataset.hide(full)
+        blind = proposals.submit(cfg, data, "Gap fade", {"spread": 2.0}, reason="no revealed data to hand")
+        self.assertNotIn("held_back", blind, "without the revealed data there is nothing to score them with")
+        doc = proposals.submit(cfg, data, "Gap fade", {"spread": 4.0}, reason="wider", full=full)
+        only = whatif.evaluate(cfg, full, "Gap fade", {"spread": 4.0}, held_back="only")
+        h = doc["held_back"]
+        self.assertEqual((h["sessions"], h["dates"], h["look"]), (2, data["meta"]["sessions"][-2:], 1))
+        self.assertAlmostEqual(h["difference"], only["proposed"]["after_tax"] - only["as_logged"]["after_tax"], places=2)
+        self.assertEqual(doc["evidence"]["sessions_scored"], 4, "the evidence never includes them")
+        again = proposals.submit(cfg, full, "Gap fade", {"spread": 3.0}, reason="a second look")
+        self.assertEqual(again["held_back"]["look"], 2)
+        # a connected session is told that it was scored, never the score
+        seen = proposals.public(doc)["held_back"]
+        self.assertEqual(set(seen), {"scored", "sessions", "note"})
+        self.assertEqual(proposals.summary(doc)["held_back"], seen)
+        self.assertEqual(proposals.summary(doc, private=True)["held_back"]["difference"], h["difference"])
+        self.assertEqual(cli.main(["proposals", str(self.folder / "workbench.toml")]), 0)
+
+    @needs_node
+    def test_the_page_leaves_held_back_sessions_as_logged(self):
+        cfg = self.hold(2)
+        data = dataset.collect(cfg)
+        days = data["meta"]["sessions"]
+        view = dict(s="Gap fade", vals={"spread": 4.0}, exit=whatif.exit_index(cfg.strategy("Gap fade"), {"stop_pct": 40}), **{"from": days[0], "to": days[-1]})
+        got = run_page(dataset.render(data), "(() => { const st = S[state.s], rows = inRange(), held = rows.filter(r => r.hb); return {v: state.verdict, changed: held.filter(r => r._w !== r.o).length, "
+                       "held: held.length, a: total(st, held.filter(r => r.o === 'taken'), st.live).net, b: total(st, held.filter(r => r._w === 'taken')).net, note: ELEMENTS.heldnote.textContent}; })()", view)
+        self.assertTrue(got["held"] > 0 and got["changed"] == 0 and got["a"] == got["b"])
+        self.assertIn("2 of these sessions", got["note"])
+        want = whatif.evaluate(cfg, data, "Gap fade", {"spread": 4.0}, {"stop_pct": 40})["real_or_noise"]
+        self.assertEqual((got["v"]["sessions"], round(got["v"]["difference"], 2)), (4, want["difference_after_tax"]))
+
     def test_time_of_day_rule(self):
         raw = json.loads(json.dumps(BASE))
         raw["strategy"][0]["rule"].append({"key": "late", "label": "Too late", "column": "time", "op": "<=", "value": "10:30"})
@@ -655,6 +727,21 @@ class AgentServer(unittest.TestCase):
         self.assertEqual(by_id[11]["error"]["code"], -32602)
         self.assertEqual(by_id[12]["error"]["code"], -32601)
         self.assertEqual(config.load(self.toml).strategy("Gap fade").rules[1].conditions[0].value, 1.0, "proposing changed nothing")
+
+    def test_a_session_never_sees_the_held_back_score(self):
+        self.toml.write_text(self.toml.read_text(encoding="utf-8") + "\n[model]\nhold_back = 1\n", encoding="utf-8")
+        replies = self.talk(self.call(1, "summary"), self.call(2, "what_if", strategy="Gap fade", values={"spread": 3.0}),
+                            self.call(3, "propose", strategy="Gap fade", changes={"spread": 3.0}, reason="wider"), self.call(4, "proposals"),
+                            {"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "workbench://proposals"}},
+                            self.call(6, "signals", strategy="Gap fade", session="2030-01-09", limit=200))
+        text = lambda i: json.loads(replies[i - 1]["result"]["content"][0]["text"])
+        self.assertEqual((text(1)["held_back"]["sessions"], text(2)["sessions_scored"], text(2)["held_back"]["last"]), (1, 2, "2030-01-09"))
+        for seen in (text(3)["recorded"]["held_back"], text(4)[0]["held_back"], json.loads(replies[4]["result"]["contents"][0]["text"])[0]["held_back"]):
+            self.assertEqual((seen["scored"], set(seen)), (True, {"scored", "sessions", "note"}))
+        self.assertTrue(all(s["modelled_net"] is None for s in text(6)["signals"] if s["outcome"] != "taken"))
+        stored = proposals.read_all(config.load(self.toml))[0]["held_back"]
+        self.assertEqual((stored["sessions"], stored["look"]), (1, 1))
+        self.assertIn("difference", stored)
 
     def test_read_only_has_no_propose(self):
         out = io.StringIO()

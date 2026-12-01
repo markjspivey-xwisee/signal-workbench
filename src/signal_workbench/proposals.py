@@ -62,9 +62,34 @@ def get(config: Config, ident):
     return json.loads(file.read_text(encoding="utf-8"))
 
 
-def submit(config: Config, data, strategy, changes=None, exit=None, reason="", by="unknown"):
+def held_back_score(config: Config, full, strategy, changes, exit):
+    """The one-time score of a proposed change on the held-back sessions. `full` is data collected with reveal=True."""
+    ev = evaluate(config, full, strategy, changes, exit, by_session=False, held_back="only")
+    n, diff = ev["sessions_scored"], round(ev["proposed"]["after_tax"] - ev["as_logged"]["after_tax"], 2)
+    seen = set(full["meta"].get("held_back") or ())
+    looks = sum(1 for d in read_all(config) if d.get("strategy") == ev["strategy"] and seen & set((d.get("held_back") or {}).get("dates") or ()))
+    return dict(sessions=n, first=ev["first"], last=ev["last"], dates=sorted(seen), as_logged_after_tax=ev["as_logged"]["after_tax"],
+                with_change_after_tax=ev["proposed"]["after_tax"], difference=diff, difference_per_session=round(diff / n, 2) if n else None,
+                sessions_better=ev["sessions_better"], sessions_worse=ev["sessions_worse"], newly_taken=ev["newly_taken"], newly_stopped=ev["newly_stopped"],
+                verdict=ev["real_or_noise"]["verdict"], interval_95=ev["real_or_noise"]["interval_95"], look=looks + 1,
+                **({"warnings": ev["warnings"]} if ev.get("warnings") else {}),
+                reading=f"Sessions no what-if could see, scored once when this was proposed. This is look number {looks + 1} at them for this strategy: "
+                        "every proposal scored on the same held-back sessions spends some of their honesty. A few sessions say little either way.")
+
+
+def public(doc):
+    """A proposal as a connected session may see it: without the held-back score. That score is for the person
+    deciding. A proposer who could read it would have a way to fit the sessions that were kept back."""
+    if "held_back" not in doc:
+        return doc
+    return dict(doc, held_back=dict(scored=True, sessions=doc["held_back"].get("sessions"), note="scored on the held-back sessions; the result is shown to the "
+                                    "person deciding, at the command line, not to the proposer"))
+
+
+def submit(config: Config, data, strategy, changes=None, exit=None, reason="", by="unknown", full=None):
     """Record a proposal to change thresholds and/or the exit of one strategy. Returns the stored document, with the
-    evidence this tool computed for it."""
+    evidence this tool computed for it. With a hold-back configured, `full` (data collected with reveal=True) lets the
+    change be scored once on the held-back sessions; `data` itself is used when it was collected that way."""
     if not changes and not exit:
         raise ConfigError("a proposal needs 'changes' (thresholds by name) or an 'exit', or both")
     if not isinstance(reason, str) or not reason.strip():
@@ -82,6 +107,9 @@ def submit(config: Config, data, strategy, changes=None, exit=None, reason="", b
     ident = "p-" + created[:10].replace("-", "") + "-" + hashlib.sha256(json.dumps([body, created], sort_keys=True).encode()).hexdigest()[:8]
     doc = {"@type": "Proposal", "id": ident, "status": "proposed", "created": created, **body,
            "configured": {c.id: c.value for r in st.rules for c in r.conditions if c.id in changes}, "evidence": evidence}
+    full = full if full is not None else (data if data["meta"].get("revealed", True) else None)
+    if full is not None and full["meta"].get("held_back"):
+        doc["held_back"] = held_back_score(config, full, strategy, changes, exit)
     _write(folder(config) / f"{ident}.json", doc)
     return doc
 
@@ -105,7 +133,8 @@ def decide(config: Config, ident, approve, by, note=""):
 def forward(base: Config, data):
     """The forward ledger: every approved change, scored on the sessions it was chosen from and on the sessions since.
 
-    `base` is the configuration WITHOUT approved changes (config.load(path, approved=False)). Each change is scored
+    `base` is the configuration WITHOUT approved changes (config.load(path, approved=False)), and `data` is collected
+    with reveal=True: the ledger covers every session, the held-back ones too. Each change is scored
     against the thresholds in force just before it, so earlier approvals are laid on first. Both columns compare the
     log with what the change would have done; that stays meaningful until the system that writes the log adopts the
     change itself, after which the log already shows it and the difference falls to zero."""
@@ -126,8 +155,8 @@ def forward(base: Config, data):
         try:
             after = (dt.date.fromisoformat(seen_to) + dt.timedelta(days=1)).isoformat()
             before = replace(base, strategies=apply_entries(base.strategies, entries[:n])[0])
-            parts = dict(seen=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), last=seen_to, by_session=False),
-                         since=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), first=after, by_session=False))
+            parts = dict(seen=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), last=seen_to, by_session=False, held_back="include"),
+                         since=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), first=after, by_session=False, held_back="include"))
         except (ConfigError, ValueError) as exc:
             out.append(dict(row, cannot_score=str(exc)))
             continue
@@ -145,12 +174,13 @@ def forward(base: Config, data):
                 "once the system that writes the log adopts the change, the difference falls to zero. A model on minute bars, not an account.")
 
 
-def summary(doc):
-    """One proposal in a few lines, for a list."""
+def summary(doc, private=False):
+    """One proposal in a few lines, for a list. `private` adds the held-back score: for the command line only."""
     e = doc.get("evidence") or {}
     a, p = (e.get("as_logged") or {}).get("after_tax"), (e.get("proposed") or {}).get("after_tax")
     return dict(id=doc["id"], status=doc["status"], strategy=doc.get("strategy"), by=doc.get("by"), created=doc.get("created"), changes=doc.get("changes"),
                 exit=doc.get("exit"), reason=doc.get("reason"), after_tax_as_logged=a, after_tax_proposed=p,
                 sessions_scored=e.get("sessions_scored"), sessions_better=e.get("sessions_better"), sessions_worse=e.get("sessions_worse"),
                 **({"real_or_noise": {k: e["real_or_noise"].get(k) for k in ("verdict", "sentence")}} if e.get("real_or_noise") else {}),
-                **({"warnings": e["warnings"]} if e.get("warnings") else {}))
+                **({"warnings": e["warnings"]} if e.get("warnings") else {}),
+                **({"held_back": doc["held_back"] if private else public(doc)["held_back"]} if doc.get("held_back") else {}))

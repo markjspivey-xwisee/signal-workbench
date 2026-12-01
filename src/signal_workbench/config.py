@@ -137,6 +137,7 @@ class Config:
     proposals: str = "proposals"  # folder where proposals are kept, and approved.json with the ones a person approved
     cache: str | None = ".workbench-cache"   # folder where minute bars already read are kept; None = keep nothing
     applied: tuple = ()           # what was read from approved.json, as sentences for the build log
+    hold_back: int = 0            # the last N sessions are kept out of every what-if and scored once, when a change is proposed
 
     def strategy(self, name):
         """By name: exactly, else ignoring case when that picks out one strategy."""
@@ -418,7 +419,10 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
         cache = ".workbench-cache"
     if cache is not False and not isinstance(cache, str):
         raise ConfigError("[model] cache must be a folder name, or false to keep nothing between runs")
-    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz,
+    hold_back = _number(model, "hold_back", "[model]", default=0.0)
+    if hold_back != int(hold_back) or hold_back < 0:
+        raise ConfigError("[model] hold_back must be a whole number of sessions, 0 or more")
+    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz, hold_back=int(hold_back),
                   rollover=None if rollover is None else parse_clock(rollover, "[workbench] session_rollover"),
                   notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
                   spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),

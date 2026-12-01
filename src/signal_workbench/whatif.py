@@ -148,17 +148,26 @@ def warnings(config: Config, st: Strategy, logged, taken, index):
     return out
 
 
-def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True):
+def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True, held_back="leave_out"):
     """Score a set of threshold changes (and optionally another exit) against the log.
 
-    Returns the as-logged and proposed totals, how many signals change, and the result session by session."""
+    Returns the as-logged and proposed totals, how many signals change, and the result session by session.
+    Sessions held back by [model] hold_back are left out. `held_back="only"` scores those alone and "include" scores
+    every session; both need `data` collected with reveal=True, and are for the one-time scoring of a proposal and
+    for the forward ledger, never for a what-if."""
     st = config.strategy(strategy)
     if st is None:
         raise ConfigError(f"no strategy named {strategy!r}; there are: {', '.join(s.name for s in config.strategies)}")
     values = check_values(st, values)
     index = exit_index(st, exit)
     si = config.strategies.index(st)
-    rows = [r for r in data["rows"] if r["s"] == si and (first is None or r["d"] >= first) and (last is None or r["d"] <= last)]
+    if held_back not in ("leave_out", "only", "include"):
+        raise ValueError("held_back must be leave_out, only or include")
+    if held_back != "leave_out" and not data["meta"].get("revealed", True):
+        raise ValueError("the held-back sessions can only be scored on data collected with reveal=True")
+    rows = [r for r in data["rows"] if r["s"] == si and (first is None or r["d"] >= first) and (last is None or r["d"] <= last)
+            and (held_back == "include" or bool(r.get("hb")) == (held_back == "only"))]
+    kept_back = sorted({r["d"] for r in data["rows"] if r.get("hb")}) if held_back == "leave_out" else []
     after = [(r, outcome(st, r, values, hold)) for r in rows]
     was = [r for r in rows if r["o"] == "taken"]
     now = [r for r, o in after if o == "taken"]
@@ -182,5 +191,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), real_or_noise=real_or_noise,
                 **({"by_session": sessions} if by_session else {}),
                 **({"warnings": warn} if warn else {}),
+                **({"held_back": dict(sessions=len(kept_back), first=kept_back[0], last=kept_back[-1], note="These sessions are kept out of every what-if. They are "
+                                      "scored once, separately, when a change is proposed, and that score goes to the person deciding.")} if kept_back else {}),
                 after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",
                 caution="Scored on the same sessions the change was chosen from. This is a model on minute bars, not an account.")
