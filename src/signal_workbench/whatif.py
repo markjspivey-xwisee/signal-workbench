@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import math
+
 from . import stats
 from .config import Config, ConfigError, Strategy, clock, parse_clock
 
@@ -146,6 +148,80 @@ def warnings(config: Config, st: Strategy, logged, taken, index):
             out.append(f"{len(bare)} of the {len(new)} newly taken signals carry no {word} figure ({column}), so each is charged the default, "
                        f"{default:g}%. A signal a rule stopped early was often never quoted: its result here may be before its real {word}.")
     return out
+
+
+def sweep(lo, hi, step, current, points=9):
+    """The values a setting is tried at: `points` of them spread evenly over its range, on its step, and the value it
+    has now. The page uses the same arithmetic, so both try exactly the same numbers."""
+    out = {current}
+    for i in range(points):
+        k = math.floor((hi - lo) * i / (points - 1) / step + 0.5)
+        out.add(math.floor((lo + k * step) * 1e6 + 0.5) / 1e6)
+    return sorted(v for v in out if lo - 1e-9 <= v <= hi + 1e-9)
+
+
+def sensitivity(config: Config, data, strategy, values=None, exit=None, first=None, last=None):
+    """Which setting moves the after-tax total most. Each threshold is swept over its range, and each part of the exit
+    over the exit grid, one at a time, with every other setting where `values` and `exit` put it (as configured when
+    left out). Ranked by how far the total moves. The best value of each comes with its real-or-noise verdict
+    against the log: a best value was picked after the fact, and most of them are noise."""
+    st = config.strategy(strategy)
+    if st is None:
+        raise ConfigError(f"no strategy named {strategy!r}; there are: {', '.join(s.name for s in config.strategies)}")
+    base = {c.id: c.value for r in st.rules for c in r.conditions}
+    base.update(check_values(st, values))
+    index = exit_index(st, exit)
+    si = config.strategies.index(st)
+    rows = [r for r in data["rows"] if r["s"] == si and not r.get("hb") and (first is None or r["d"] >= first) and (last is None or r["d"] <= last)]
+    days = sorted({r["d"] for r in rows})
+    was = [r for r in rows if r["o"] == "taken"]
+    logged = sums(config, st, was)
+    nt, nx = len(st.targets), len(st.times)
+    parts = [index // (nt * nx), index // nx % nt, index % nx]
+
+    def score(vals, ix):
+        now = [r for r in rows if outcome(st, r, vals) == "taken"]
+        gross, fees, modelled = sums(config, st, now, ix)
+        return now, stats.after_tax(gross, fees, config.tax_rate), modelled
+
+    def entry(setting, kind, label, unit, configured, current, tried):
+        """`tried`: [(value as shown, vals, exit index)]."""
+        points, best = [], None
+        for shown, vals, ix in tried:
+            now, after, modelled = score(vals, ix)
+            points.append(dict(value=shown, after_tax=round(after, 2), taken=len(now), modelled=modelled))
+            if modelled and (best is None or after > best[1]):
+                best = (shown, after, now, ix)
+        scored = [p["after_tax"] for p in points if p["modelled"]]
+        out = dict(setting=setting, kind=kind, label=label, unit=unit, configured=configured, current=current,
+                   moves=round(max(scored) - min(scored), 2) if scored else 0.0, points=points)
+        if best is not None:
+            v, _ = stats.verdict(paired(config, st, was, best[2], best[3], days), config.tax_rate)
+            out.update(best=best[0], best_after_tax=round(best[1], 2), verdict=v["verdict"], interval_95=v["interval_95"],
+                       effective_breadth=v["effective_breadth"], sentence=v["sentence"])
+        return out
+
+    ranking = []
+    for rule in st.rules:
+        for c in rule.conditions:
+            label = c.label if len(rule.conditions) == 1 else f"{rule.label}: {c.label}"
+            ranking.append(entry(c.id, "threshold", label, c.unit, c.value, base[c.id],
+                                 [(v, {**base, c.id: v}, index) for v in sweep(c.min, c.max, c.step, base[c.id])]))
+    for n, (name, label, grid) in enumerate((("exit.stop_pct", "Stop", st.stops), ("exit.target_pct", "Target", st.targets), ("exit.time", "Close at", st.times))):
+        if len(grid) > 1:
+            show = (lambda v: clock(v)) if n == 2 else (lambda v: v)
+            live = (st.exit.stop_pct, st.exit.target_pct, st.exit.time)[n]
+            tried = []
+            for i, v in enumerate(grid):
+                p = parts[:n] + [i] + parts[n + 1:]
+                tried.append((show(v), base, (p[0] * nt + p[1]) * nx + p[2]))
+            ranking.append(entry(name, "exit", label, "clock" if n == 2 else "%", show(live), show(grid[parts[n]]), tried))
+    ranking.sort(key=lambda e: -e["moves"])
+    return dict(strategy=st.name, sessions_scored=len(days), first=days[0] if days else None, last=days[-1] if days else None,
+                as_logged_after_tax=round(stats.after_tax(logged[0], logged[1], config.tax_rate), 2), ranking=ranking,
+                reading="`moves` is how far the after-tax total travels as that one setting is swept over its range, every other setting held. `best` is the "
+                        "value with the highest total, and `verdict` is the real-or-noise verdict of that value against the log. A best value was picked after "
+                        "the fact: with several settings tried, some look good by luck. A model on minute bars, not an account.")
 
 
 def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True, held_back="leave_out"):

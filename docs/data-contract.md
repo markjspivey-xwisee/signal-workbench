@@ -191,6 +191,20 @@ off to test all history at today's values.
   close before the mark, and a closed one at its final result.
 - After-tax total = gross, less `tax_rate` of a positive gross, less fees.
 
+## Which setting matters most
+
+The page panel of that name, and the `sensitivity` agent tool, answer "where should I look first?".
+
+- Every threshold is swept over its slider range (nine evenly spread values on its step, and the value it has now).
+  Every part of the exit (stop, target, closing time) is swept over the strategy's exit grid.
+- One setting moves at a time. Every other setting stays where the sliders stand (as configured, for a tool call
+  that names no values).
+- Settings are ranked by **how far the after-tax total moves** across the sweep.
+- Each setting's best value is compared with the log and given its real-or-noise verdict and 95% interval.
+
+It is a guide to where to look, not a result. The best value of a sweep was picked after the fact, and with several
+settings tried some look good by luck. Sessions held back are left out.
+
 ## Sessions held back
 
 A threshold tuned on the sessions it is scored on looks better than it is. `[model] hold_back = 5` keeps the last

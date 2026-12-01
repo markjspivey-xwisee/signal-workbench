@@ -65,6 +65,14 @@ TOOLS = [
                                                        "to": {"type": "string", "description": "last session, YYYY-MM-DD"},
                                                        "by_session": {"type": "boolean", "description": "also return the net result of every session (default false)"}},
                       "required": ["strategy"], "additionalProperties": False}),
+    dict(name="sensitivity", description="Which setting matters most: every threshold swept over its range and every part of the exit over the exit grid, one at a "
+                                         "time, ranked by how far the after-tax total moves. Each comes with its best value and the real-or-noise verdict of that "
+                                         "value against the log. Use it to choose what to look at, not as a result: a best value was picked after the fact. "
+                                         "`values` and `exit` set where the other settings stand (default: as configured).",
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "values": VALUES, "exit": EXIT, "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
+                                                       "to": {"type": "string", "description": "last session, YYYY-MM-DD"},
+                                                       "points": {"type": "boolean", "description": "also return the total at every value tried (default false)"}},
+                      "required": ["strategy"], "additionalProperties": False}),
     dict(name="propose", description="Record a proposal to change thresholds and/or the exit of one strategy. It changes nothing by itself: a person approves or rejects "
                                      "it later. The evidence stored with it is computed by the workbench, over all sessions. Give an honest reason, including doubts.",
          inputSchema={"type": "object", "properties": {"strategy": TEXT, "changes": VALUES, "exit": EXIT, "reason": TEXT,
@@ -208,6 +216,13 @@ class Workbench:
             cfg, data = self.fresh()
             return whatif.evaluate(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"),
                                    by_session=bool(args.get("by_session")))
+        if name == "sensitivity":
+            cfg, data = self.fresh()
+            out = whatif.sensitivity(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"))
+            if not args.get("points"):
+                for e in out["ranking"]:
+                    del e["points"]
+            return out
         if name == "propose" and self.read_only:
             raise RpcError(-32602, "this server is read-only: there is no 'propose' tool")
         if name == "propose":

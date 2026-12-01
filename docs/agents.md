@@ -13,6 +13,7 @@ The connection is a [Model Context Protocol](https://modelcontextprotocol.io) (M
 | read the strategies, rules, thresholds, exits and totals | `summary` |
 | look at signals, filtered by strategy, session, outcome or symbol | `signals` |
 | score a change of thresholds or exit against the log, saving nothing | `what_if` |
+| see which setting moves the after-tax total most, and whether its best value is real or noise | `sensitivity` |
 | record a proposal, with a reason | `propose` |
 | see earlier proposals and how each was decided | `proposals` |
 | see how approved changes did on sessions nobody had looked at | `forward` |

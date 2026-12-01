@@ -527,6 +527,48 @@ class WhatIf(unittest.TestCase):
         self.assertAlmostEqual(second["seen"]["difference"], two["evidence"]["proposed"]["after_tax"] - two["evidence"]["as_logged"]["after_tax"], places=2)
         self.assertEqual(cli.main(["proposals", toml, "forward"]), 0)
 
+    def test_sensitivity_ranks_the_settings(self):
+        out = whatif.sensitivity(self.cfg, self.data, "Gap fade")
+        names = [e["setting"] for e in out["ranking"]]
+        self.assertEqual(set(names), {"price_floor", "spread", "fee_cap", "exit.stop_pct", "exit.target_pct", "exit.time"})
+        self.assertEqual([e["moves"] for e in out["ranking"]], sorted((e["moves"] for e in out["ranking"]), reverse=True))
+        spread = next(e for e in out["ranking"] if e["setting"] == "spread")
+        self.assertEqual((spread["configured"], spread["current"], spread["kind"]), (1.0, 1.0, "threshold"))
+        self.assertIn(1.0, [p["value"] for p in spread["points"]])
+        for p in spread["points"]:                              # every point is what evaluate() says for that value
+            self.assertEqual(p["after_tax"], whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": p["value"]})["proposed"]["after_tax"])
+        best = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": spread["best"]})
+        self.assertEqual((spread["best_after_tax"], spread["verdict"], spread["interval_95"]),
+                         (best["proposed"]["after_tax"], best["real_or_noise"]["verdict"], best["real_or_noise"]["interval_95"]))
+        self.assertEqual(spread["best_after_tax"], max(p["after_tax"] for p in spread["points"]))
+        stop = next(e for e in out["ranking"] if e["setting"] == "exit.stop_pct")
+        self.assertEqual(([p["value"] for p in stop["points"]], stop["configured"]), ([10.0, 20.0, 40.0, None], 20.0))
+        self.assertEqual(stop["best_after_tax"], whatif.evaluate(self.cfg, self.data, "Gap fade", exit={"stop_pct": stop["best"]})["proposed"]["after_tax"])
+        clocks = next(e for e in out["ranking"] if e["setting"] == "exit.time")
+        self.assertEqual(clocks["configured"], "15:55")
+        # the other settings stand where the caller put them
+        moved = whatif.sensitivity(self.cfg, self.data, "Gap fade", {"spread": 3.0}, {"stop_pct": 40})
+        fee = next(e for e in moved["ranking"] if e["setting"] == "fee_cap")
+        self.assertEqual(fee["points"][0]["after_tax"], whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 3.0, "fee_cap": fee["points"][0]["value"]},
+                                                                         {"stop_pct": 40})["proposed"]["after_tax"])
+        self.assertEqual(whatif.sweep(0.1, 4, 0.1, 1.0), [0.1, 0.6, 1.0, 1.1, 1.6, 2.1, 2.5, 3.0, 3.5, 4.0])
+        self.assertEqual(whatif.sweep(0, 10, 5, 7.0, 3), [0.0, 5.0, 7.0, 10.0])
+
+    @needs_node
+    def test_the_page_ranks_the_settings_the_same_way(self):
+        days = self.data["meta"]["sessions"]
+        st = self.cfg.strategy("Gap fade")
+        for values, exit in (({}, None), ({"spread": 3.0}, {"stop_pct": 40})):
+            view = dict(s="Gap fade", vals=values, **{"from": days[0], "to": days[-1]}, **({"exit": whatif.exit_index(st, exit)} if exit else {}))
+            got = run_page(dataset.render(self.data), "state.sens.map(e => ({setting: e.setting, moves: e.moves, best: e.best, after: e.bestAfter, verdict: e.v.verdict, low: e.v.low}))", view)
+            want = whatif.sensitivity(self.cfg, self.data, "Gap fade", values, exit)["ranking"]
+            self.assertEqual([e["setting"] for e in got], [e["setting"] for e in want])
+            for g, w in zip(got, want):
+                self.assertEqual((round(g["moves"], 2), g["best"], round(g["after"], 2), g["verdict"], None if g["low"] is None else round(g["low"], 2)),
+                                 (w["moves"], w["best"], w["best_after_tax"], w["verdict"], (w["interval_95"] or [None])[0]), w["setting"])
+        self.assertEqual(run_js("[sweep(0.1, 4, 0.1, 1.0), sweep(0, 10, 5, 7.0, 3), sweep(510, 750, 5, 630)]", None),
+                         [whatif.sweep(0.1, 4, 0.1, 1.0), whatif.sweep(0, 10, 5, 7.0, 3), whatif.sweep(510, 750, 5, 630)])
+
     def hold(self, n=2):
         toml = self.folder / "workbench.toml"
         toml.write_text(toml.read_text(encoding="utf-8") + f"\n[model]\nhold_back = {n}\n", encoding="utf-8")
@@ -699,16 +741,17 @@ class AgentServer(unittest.TestCase):
             self.call(14, "signals", session="2030-13-45"),
             self.call(15, "what_if", strategy="gap fade", exit={"stop_pct": 33}),
             self.call(16, "what_if", strategy="gap fade", by_session=True),
+            self.call(17, "sensitivity", strategy="gap fade"),
             {"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "workbench://graph.ttl"}},
             {"jsonrpc": "2.0", "id": 10, "method": "resources/subscribe", "params": {"uri": "workbench://summary"}},
             {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "approve", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 12, "method": "no/such"})
         by_id = {r["id"]: r for r in replies}
-        self.assertEqual(len(replies), 16, "the notification gets no reply")
+        self.assertEqual(len(replies), 17, "the notification gets no reply")
         init = by_id[1]["result"]
         self.assertEqual((init["protocolVersion"], init["capabilities"]["resources"]["subscribe"]), ("2025-03-26", True))
         names = [t["name"] for t in by_id[2]["result"]["tools"]]
-        self.assertEqual(names, ["summary", "signals", "what_if", "propose", "proposals", "forward"])
+        self.assertEqual(names, ["summary", "signals", "what_if", "sensitivity", "propose", "proposals", "forward"])
         self.assertFalse({"approve", "decide", "apply", "order", "trade"} & set(names), "no tool decides or acts")
         text = lambda i: json.loads(by_id[i]["result"]["content"][0]["text"])
         self.assertEqual([s["name"] for s in text(3)["strategies"]], ["Gap fade", "Breakout"])
@@ -717,6 +760,9 @@ class AgentServer(unittest.TestCase):
         self.assertGreater(text(5)["newly_taken"], 0)
         self.assertTrue("by_session" not in text(5) and "after_tax_rule" in text(5) and len(text(16)["by_session"]) == 3)
         self.assertNotIn("\n", by_id[5]["result"]["content"][0]["text"], "tool results are compact")
+        self.assertEqual(text(5)["real_or_noise"]["sessions"], 3)
+        ranked = text(17)["ranking"]
+        self.assertTrue(len(ranked) == 6 and all("points" not in e and e["verdict"] for e in ranked) and ranked[0]["moves"] >= ranked[-1]["moves"])
         for i, part in ((13, "outcomes are:"), (14, "no session"), (15, "null means none")):
             self.assertTrue(by_id[i]["result"]["isError"] and part in by_id[i]["result"]["content"][0]["text"], by_id[i])
         self.assertTrue(by_id[6]["result"]["isError"] and "outside the range" in by_id[6]["result"]["content"][0]["text"])
@@ -752,7 +798,7 @@ class AgentServer(unittest.TestCase):
         r = {x["id"]: x for x in map(json.loads, out.getvalue().splitlines())}
         self.assertIn("read-only", r[1]["result"]["instructions"])
         self.assertNotIn("propose", r[1]["result"]["instructions"].split("read-only")[0][-200:])
-        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "proposals", "forward"])
+        self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["summary", "signals", "what_if", "sensitivity", "proposals", "forward"])
         self.assertEqual(json.loads(r[5]["result"]["content"][0]["text"])["approved"], [])
         self.assertEqual(r[3]["error"]["code"], -32602)
         self.assertFalse(r[4]["result"]["isError"])
