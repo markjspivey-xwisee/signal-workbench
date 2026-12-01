@@ -257,6 +257,10 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
         if o != r["o"]:
             key = f"{r['o']} -> {o}"
             moved[key] = moved.get(key, 0) + 1
+    extra = {}
+    if config.account is not None:
+        from . import account                                 # here, not at the top: account.py reads this module
+        extra["account"] = account.report(config, data, st, now, index, first, last, held_back)
     return dict(strategy=st.name, values=values, exit=dict(stop_pct=st.stops[index // (len(st.targets) * len(st.times))],
                                                            target_pct=st.targets[index // len(st.times) % len(st.targets)], time=clock(st.times[index % len(st.times)])),
                 sessions_scored=len(sessions), first=sessions[0]["session"] if sessions else None, last=sessions[-1]["session"] if sessions else None,
@@ -266,7 +270,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 sessions_better=sum(1 for s in sessions if s["proposed_net"] > s["as_logged_net"] + 0.005),
                 sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), real_or_noise=real_or_noise,
                 **({"by_session": sessions} if by_session else {}),
-                **({"warnings": warn} if warn else {}),
+                **({"warnings": warn} if warn else {}), **extra,
                 **({"held_back": dict(sessions=len(kept_back), first=kept_back[0], last=kept_back[-1], note="These sessions are kept out of every what-if. They are "
                                       "scored once, separately, when a change is proposed, and that score goes to the person deciding.")} if kept_back else {}),
                 after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",

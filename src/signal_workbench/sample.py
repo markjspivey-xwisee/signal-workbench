@@ -24,6 +24,11 @@ spread_column = "spread_pct"    # quoted spread as a percentage of the price, ch
 default_fee_pct = 0.2           # used where a signal carries no figure
 default_spread_pct = 0.3
 
+[account]                       # limits of the whole account, replayed in time order; leave the table out for none
+daily_loss = 150                # once a session is this far down, no new position that session
+max_positions = 4               # at most this many positions open at once
+# max_gross = 5000              # at most this much notional open at once
+
 [sources.signals]
 path = "signals.csv"
 [sources.bars]

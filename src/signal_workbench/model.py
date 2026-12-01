@@ -9,7 +9,13 @@ from __future__ import annotations
 
 
 def grid_returns(side, entry, bars_after, stops, targets, ends):
-    """The return of one signal under every stop x target x time-exit combination, in that nesting order.
+    """The return of one signal under every stop x target x time-exit combination: grid_exits() without the minutes."""
+    return grid_exits(side, entry, bars_after, stops, targets, ends)[0]
+
+
+def grid_exits(side, entry, bars_after, stops, targets, ends):
+    """The return of one signal under every stop x target x time-exit combination, in that nesting order, and the
+    minute at which each of those exits happened.
 
     side         "short" or "long"
     entry        entry price
@@ -18,12 +24,13 @@ def grid_returns(side, entry, bars_after, stops, targets, ends):
     targets      percentages in favour of the position, None = no target
     ends         for each time exit, the last bar minute that still counts (the minute before the exit time)
 
-    Returns a flat list of returns in basis points (1 = 0.01%), None where no bar exists before that time exit.
+    Returns two flat lists: returns in basis points (1 = 0.01%), and the minute of the bar the position was closed
+    in. Both hold None where no bar exists before that time exit.
     """
     if side not in ("short", "long"):
         raise ValueError("side must be 'short' or 'long'")
     if entry is None or entry <= 0:
-        return [None] * (len(stops) * len(targets) * len(ends))
+        return [None] * (len(stops) * len(targets) * len(ends)), [None] * (len(stops) * len(targets) * len(ends))
     short = side == "short"
     stop_px = [None if s is None else entry * (1 + s / 100 if short else 1 - s / 100) for s in stops]
     target_px = [None if t is None else entry * (1 - t / 100 if short else 1 + t / 100) for t in targets]
@@ -37,23 +44,25 @@ def grid_returns(side, entry, bars_after, stops, targets, ends):
                 hit_t[a] = i
     counts = [sum(1 for b in bars_after if b[0] <= end) for end in ends]
     sign = -1.0 if short else 1.0
-    out = []
+    out, minutes = [], []
     for a in range(len(stops)):
         for b in range(len(targets)):
             for n in counts:
                 if not n:
                     out.append(None)
+                    minutes.append(None)
                     continue
                 si = hit_s[a] if hit_s[a] is not None and hit_s[a] < n else None
                 ti = hit_t[b] if hit_t[b] is not None and hit_t[b] < n else None
                 if si is not None and (ti is None or si <= ti):
-                    px = stop_px[a]
+                    px, at = stop_px[a], si
                 elif ti is not None:
-                    px = target_px[b]
+                    px, at = target_px[b], ti
                 else:
-                    px = bars_after[n - 1][3]
+                    px, at = bars_after[n - 1][3], n - 1
                 out.append(round(sign * (px - entry) / entry * 10000))
-    return out
+                minutes.append(bars_after[at][0])
+    return out, minutes
 
 
 def path(side, entry, bars_after, stop, target, end, step):

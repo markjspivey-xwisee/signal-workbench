@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config, clock
-from .model import grid_returns, path
+from .model import grid_exits, path
 from .sources import cached, make
 
 MARKER = "/*__WORKBENCH_DATA__*/null"
@@ -31,8 +31,9 @@ def hide(data):
             if r["o"] == "taken":
                 if "gx" in r:
                     r["gx"] = [v if i == live else None for i, v in enumerate(r["gx"])]
+                    r["xm"] = [v if i == live else None for i, v in enumerate(r["xm"])]
             elif "gx" in r:
-                del r["gx"]
+                del r["gx"], r["xm"]
                 r.pop("p", None)
                 r["mn"] = HELD
         rows.append(r)
@@ -122,9 +123,9 @@ def _collect(config: Config, log):
                 if config.price_check and (s.price < low / config.price_check or s.price > high * config.price_check):
                     row["mn"] = f"signal price {s.price:g} is far from what traded then ({low:g} to {high:g})"
                 else:
-                    gx = grid_returns(side, s.price, after, st.stops, st.targets, [t - 1 for t in st.times])
+                    gx, xm = grid_exits(side, s.price, after, st.stops, st.targets, [t - 1 for t in st.times])
                     if any(v is not None for v in gx):
-                        row["gx"] = gx
+                        row["gx"], row["xm"] = gx, xm
                         modelled_days.add(day)
                         trail = path(side, s.price, after, st.exit.stop_pct, st.exit.target_pct, st.exit.time - 1, config.replay_step)
                         if trail:
@@ -156,6 +157,8 @@ def _collect(config: Config, log):
         log(f"{off_tape} signal(s) not modelled: the signal price is far from what traded (see [model] price_check)")
     meta = dict(title=config.title, generated=dt.datetime.now(config.timezone).isoformat(timespec="seconds"), timezone=str(config.timezone),
                 replay_step=config.replay_step, price_check=config.price_check,
+                account=None if config.account is None else dict(daily_loss=config.account.daily_loss, max_positions=config.account.max_positions,
+                                                                 max_gross=config.account.max_gross),
                 tax_rate=config.tax_rate, fee_column=config.fee_column, spread_column=config.spread_column, sessions=sorted(by_day),
                 modelled_sessions=sorted(modelled_days), has_bars=bars_source is not None, has_trades=trades_source is not None, version=__version__,
                 held_back=held, revealed=True)

@@ -22,7 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, config as config_mod, dataset, graph, proposals, whatif
+from . import __version__, account, config as config_mod, dataset, graph, proposals, whatif
 from .config import ConfigError
 from .sources import DataError
 
@@ -158,6 +158,8 @@ class Workbench:
                    first=(data["meta"]["sessions"] or [None])[0], last=(data["meta"]["sessions"] or [None])[-1]), tax_rate=cfg.tax_rate,
                    money="gross is after the spread; net = gross less fees; after_tax = gross, less tax_rate of a positive gross, less fees",
                    approved_changes_in_force=list(cfg.applied), strategies=[])
+        if cfg.account is not None:
+            out["account"] = account.report(cfg, data)
         held = data["meta"].get("held_back") or []
         if held:
             out["held_back"] = dict(sessions=len(held), first=held[0], last=held[-1], note="Kept out of every what-if: a signal not taken there has no modelled "
@@ -412,9 +414,20 @@ def make_http_server(config_path, port, token, host="127.0.0.1", read_only=False
             given = path[len("/mcp/"):] if path.startswith("/mcp/") else (bearer if path == "/mcp" else "")
             return bool(given) and hmac.compare_digest(given.encode(), token.encode())
 
+        def _drain(self):
+            """Read past a refused request's body (up to the size limit) before answering. Answering and closing with
+            the body unread makes some systems reset the connection, and the caller then never sees the refusal."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if 0 < length <= 1_000_000:
+                    self.rfile.read(length)
+            except (ValueError, OSError):
+                pass
+
         def _refuse(self):
-            """Too many requests, or no key: answer and say True. Checked before anything is read or computed."""
+            """Too many requests, or no key: answer and say True. Checked before anything is parsed or computed."""
             if not limiter.allow():
+                self._drain()
                 self.send_response(429)
                 self.send_header("Retry-After", "30")
                 self.send_header("Content-Length", "0")
@@ -422,6 +435,7 @@ def make_http_server(config_path, port, token, host="127.0.0.1", read_only=False
                 record(self, 429)
                 return True
             if not self._allowed():
+                self._drain()
                 self._send(404)
                 record(self, 404, "no key")
                 return True

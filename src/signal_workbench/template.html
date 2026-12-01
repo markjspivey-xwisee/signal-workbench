@@ -89,6 +89,10 @@ table.pick tbody tr{cursor:pointer}table.pick tbody tr:hover td{background:var(-
   <div class="plot" id="chart"><div class="tip"></div></div>
   <details><summary class="note">Show as a table</summary><div class="scroll"><table id="daytable"></table></div></details>
 </div>
+<div class="card" id="accountcard" hidden><h2>Account limits</h2>
+  <div class="scroll"><table id="account"></table></div>
+  <div class="note" id="accountnote"></div>
+</div>
 <div class="card" id="senscard"><h2>Which setting matters most</h2>
   <div class="scroll"><table id="sens" class="pick"></table></div>
   <div class="note">Each setting is swept over its range by itself, every other setting where it stands now, and the settings are ranked by how far the after-tax total moves. The best value of each is compared with the log, with its 95% range. A best value was picked after the fact: with this many settings tried, some look good by luck. Click a row to move that setting to its best value.</div>
@@ -337,6 +341,7 @@ function draw() {
       return `<tr><td><span class="chip ${k === "taken" ? "taken" : ""}">${esc(label(st, k))}</span></td><td class="r">${rows.filter(r => r.o === k).length}</td><td class="r">${w.length}</td>
         <td class="r ${cls(t.net)}">${t.priced ? money(t.net) : "–"}</td></tr>`; }).join("") + "</tbody>";
   drawDays(st, rows);
+  drawAccount(st);
   drawSensitivity(st, rows);
   drawGrid(st, rows);
   drawExitGrid(st, wtaken);
@@ -418,6 +423,64 @@ function sensitivity(st, rows) {
     if (grid.length > 1) list.push(entry(name, label, show, grid[liveParts[n]], grid[parts[n]], grid.map((v, i) => { const p = [...parts]; p[n] = i; return [v, state.vals, exitIndex(st, ...p)]; })));
   });
   return list.sort((a, b) => b.moves - a.moves);
+}
+// Account limits replayed in time order, session by session: the same rules as account.py. Entries come before exits
+// inside a minute; legs of one position count once; a signal with no modelled result is left out.
+function accountReplay(taken, indexOf) {
+  const A = M.account, kept = [], skipped = {daily_loss: [], max_positions: [], max_gross: []}, byDay = new Map();
+  let halts = 0;
+  for (const r of taken) {
+    const st = S[r.s], ix = r.hb ? st.live : indexOf(r), u = usd(st, r, ix);
+    if (u == null) continue;
+    if (!byDay.has(r.d)) byDay.set(r.d, []);
+    byDay.get(r.d).push({r, net: u - fee(st, r), notional: size(st, r), out: r.xm[ix]});
+  }
+  for (const day of [...byDay.keys()].sort()) {
+    const list = byDay.get(day), events = [], open = new Map(), legs = new Set();
+    list.forEach((e, n) => { events.push([e.r.m, 0, n]); events.push([e.out, 1, n]); });
+    events.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    let realised = 0, halted = false, gross = 0;
+    for (const [, leaving, n] of events) {
+      const e = list[n], key = e.r.pos ?? e.r.id;
+      if (leaving) {
+        if (legs.delete(n)) { realised += e.net; gross -= e.notional; open.set(key, open.get(key) - 1); if (!open.get(key)) open.delete(key);
+          if (A.daily_loss != null && !halted && realised <= -A.daily_loss) { halted = true; halts++; } }
+        continue;
+      }
+      const reason = halted ? "daily_loss" : A.max_positions != null && !open.has(key) && open.size >= A.max_positions ? "max_positions"
+        : A.max_gross != null && gross + e.notional > A.max_gross + 1e-9 ? "max_gross" : null;
+      if (reason) skipped[reason].push(e.r); else { legs.add(n); kept.push(e.r); gross += e.notional; open.set(key, (open.get(key) || 0) + 1); }
+    }
+  }
+  return {kept, skipped, halts};
+}
+function accountCompare(taken, indexOf) {
+  const sum = rows => { let g = 0, f = 0, n = 0; for (const r of rows) { const st = S[r.s], u = usd(st, r, indexOf(r)); if (u != null) { g += u; f += fee(st, r); n++; } } return {g, f, n}; };
+  const run = accountReplay(taken, indexOf), all = sum(taken), kept = sum(run.kept);
+  const without = afterTax(all.g, all.f, M.tax_rate), within = afterTax(kept.g, kept.f, M.tax_rate), turned = {};
+  for (const [reason, rows] of Object.entries(run.skipped)) { const t = sum(rows); if (t.n) turned[reason] = {signals: t.n, net: t.g - t.f}; }
+  return {signals: all.n, kept: kept.n, without, within, difference: within - without, turned, halts: run.halts};
+}
+function drawAccount(st) {
+  const A = M.account;
+  $("accountcard").hidden = !A;
+  if (!A) return;
+  const scope = ROWS.filter(r => r.d >= state.from && r.d <= state.to);
+  const a = accountCompare(scope.filter(r => r.o === "taken"), r => S[r.s].live);
+  const b = accountCompare(scope.filter(r => r.s === state.s ? r._w === "taken" : r.o === "taken"), r => r.s === state.s ? state.exit : S[r.s].live);
+  state.account = {a, b};
+  const names = {daily_loss: A.daily_loss == null ? null : `Daily loss limit of ${money(A.daily_loss)}: signals turned away after it`, max_positions: A.max_positions == null ? null : `At most ${A.max_positions} positions open: signals turned away`,
+    max_gross: A.max_gross == null ? null : `At most ${money(A.max_gross)} open: signals turned away`};
+  const effect = x => Math.abs(x.difference) < 0.005 ? "no difference" : `${x.difference > 0 ? "saved" : "forgone"} ${money(Math.abs(x.difference))}`;
+  const turned = (x, k) => x.turned[k] ? `${x.turned[k].signals} <span class="dim">(would have made ${money(x.turned[k].net)})</span>` : "0";
+  $("account").innerHTML = `<thead><tr><th></th><th class="r">As logged</th><th class="r">What-if</th></tr></thead><tbody>
+    <tr><td>Signals taken, with a modelled result</td><td class="r">${a.signals}</td><td class="r">${b.signals}</td></tr>
+    <tr><td>After-tax without the limits</td><td class="r ${cls(a.without)}">${money(a.without)}</td><td class="r ${cls(b.without)}">${money(b.without)}</td></tr>
+    <tr><td>After-tax with the limits</td><td class="r ${cls(a.within)}">${money(a.within)}</td><td class="r ${cls(b.within)}">${money(b.within)}</td></tr>
+    <tr><td><b>The limits would have</b></td><td class="r"><b>${effect(a)}</b></td><td class="r"><b>${effect(b)}</b></td></tr>`
+    + Object.entries(names).filter(([, text]) => text).map(([k, text]) => `<tr><td>${esc(text)}</td><td class="r">${turned(a, k)}</td><td class="r">${turned(b, k)}</td></tr>`).join("")
+    + (A.daily_loss == null ? "" : `<tr><td>Sessions the daily loss limit stopped</td><td class="r">${a.halts}</td><td class="r">${b.halts}</td></tr>`) + "</tbody>";
+  $("accountnote").textContent = `One account over every strategy in these sessions, replayed minute by minute. The what-if column changes ${st.name} only; the other strategies stay as logged. Once the daily loss limit is reached no new position is opened that session, and open ones run to their own exit. The tiles and charts above do not apply these limits.`;
 }
 function drawSensitivity(st, rows) {
   const list = state.sens = sensitivity(st, rows.filter(r => !r.hb));

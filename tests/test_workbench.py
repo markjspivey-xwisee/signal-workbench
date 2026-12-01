@@ -16,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from signal_workbench import agent, cli, config, dataset, graph, proposals, sample, stats, whatif
+from signal_workbench import account, agent, cli, config, dataset, graph, proposals, sample, stats, whatif
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
 
@@ -116,6 +116,44 @@ class RealOrNoise(unittest.TestCase):
             if n == 7:
                 s = [(a, b, a, b) for a, b, _c, _d in s]                       # nothing changes
             self.assertEqual(run_js("verdictNumbers(INPUT, 0.3)", s), stats.numbers(s, 0.3), n)
+
+
+class AccountLimits(unittest.TestCase):
+    @staticmethod
+    def row(ident, day, enter, leave, bps, **more):
+        return {"id": ident, "s": 0, "d": day, "m": enter, "o": "taken", "gx": [bps, bps], "xm": [leave, leave], **more}
+
+    def kept(self, limits, rows):
+        cfg = config.parse({**BASE, "account": limits})
+        kept, skipped, halts = account.replay(cfg, rows)
+        return [r["id"] for r in kept], {k: [r["id"] for r in v] for k, v in skipped.items() if v}, halts
+
+    def test_daily_loss_stops_new_positions_for_the_session(self):
+        rows = [self.row("a", "2030-01-07", 600, 610, -1500), self.row("b", "2030-01-07", 605, 700, 500), self.row("c", "2030-01-07", 610, 640, 900),
+                self.row("d", "2030-01-07", 620, 630, 900), self.row("e", "2030-01-08", 600, 610, 100)]
+        # a loses 150 at 610. b was already open and runs on; c enters in that same minute, before the exit; d comes after
+        self.assertEqual(self.kept({"daily_loss": 100}, rows), (["a", "b", "c", "e"], {"daily_loss": ["d"]}, [("2030-01-07", 610)]))
+        self.assertEqual(self.kept({"daily_loss": 200}, rows)[1], {})
+        cfg = config.parse({**BASE, "account": {"daily_loss": 100}})
+        got = account.compare(cfg, rows)
+        self.assertEqual((got["signals"], got["kept"], got["turned_away"], got["sessions_stopped_by_daily_loss"]), (5, 4, {"daily_loss": {"signals": 1, "net": 90.0}}, 1))
+        self.assertEqual((got["after_tax_without_limits"], got["after_tax_with_limits"], got["difference"]), (90.0, 0.0, -90.0))
+        self.assertIn("forgone 90.00", got["reading"])
+
+    def test_position_and_gross_caps(self):
+        rows = [self.row("a", "2030-01-07", 600, 610, 100, pos="P"), self.row("b", "2030-01-07", 605, 620, 100), self.row("a2", "2030-01-07", 606, 610, 100, pos="P"),
+                self.row("c", "2030-01-07", 610, 630, 100), self.row("d", "2030-01-07", 611, 630, 100)]
+        # one position at a time: b is turned away, a2 is a second leg of the open position, c arrives in the minute a leaves (entries first)
+        self.assertEqual(self.kept({"max_positions": 1}, rows), (["a", "a2", "d"], {"max_positions": ["b", "c"]}, []))
+        heavy = [self.row("a", "2030-01-07", 600, 610, 100), self.row("b", "2030-01-07", 601, 610, 100, w=0.6), self.row("c", "2030-01-07", 602, 610, 100, w=0.5),
+                 self.row("d", "2030-01-07", 612, 620, 100, w=1.5)]
+        self.assertEqual(self.kept({"max_gross": 1500}, heavy), (["a", "c", "d"], {"max_gross": ["b"]}, []))
+        unmodelled = [{"id": "x", "s": 0, "d": "2030-01-07", "m": 600, "o": "taken", "mn": "no bars"}]
+        self.assertEqual(self.kept({"max_positions": 1}, unmodelled), ([], {}, []))
+        for bad in ({"daily_loss": -5}, {"max_positions": 1.5}, {"max_lots": 3}):
+            with self.assertRaisesRegex(config.ConfigError, "account"):
+                config.parse({**BASE, "account": bad})
+        self.assertIsNone(config.parse(BASE).account)
 
 
 class Model(unittest.TestCase):
@@ -526,6 +564,38 @@ class WhatIf(unittest.TestCase):
         self.assertEqual(second["since"]["sessions"], 0)
         self.assertAlmostEqual(second["seen"]["difference"], two["evidence"]["proposed"]["after_tax"] - two["evidence"]["as_logged"]["after_tax"], places=2)
         self.assertEqual(cli.main(["proposals", toml, "forward"]), 0)
+
+    def test_the_account_block_of_a_what_if(self):
+        self.assertEqual((self.cfg.account.daily_loss, self.cfg.account.max_positions, self.cfg.account.max_gross), (150.0, 4, None))
+        same = whatif.evaluate(self.cfg, self.data, "Gap fade")["account"]
+        self.assertEqual(same["as_logged"], same["proposed"])
+        taken = [r for r in self.data["rows"] if r["o"] == "taken"]
+        self.assertEqual(same["as_logged"], account.compare(self.cfg, taken))
+        self.assertTrue(same["as_logged"]["turned_away"], "the sample's limits bite somewhere")
+        self.assertEqual(same["as_logged"]["signals"], sum(1 for r in taken if "gx" in r), "every strategy is in the one account")
+        wide = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 4}, {"stop_pct": 40})
+        self.assertEqual(wide["account"]["as_logged"], same["as_logged"])
+        self.assertGreater(wide["account"]["proposed"]["signals"], same["as_logged"]["signals"])
+        a = wide["account"]["proposed"]
+        self.assertAlmostEqual(a["difference"], a["after_tax_with_limits"] - a["after_tax_without_limits"], places=2)
+        # the sample is consistent: every exit minute comes after its signal and before the time exit
+        for r in self.data["rows"]:
+            if "gx" in r:
+                st = self.cfg.strategies[r["s"]]
+                self.assertTrue(all((g is None) == (m is None) and (m is None or r["m"] < m < st.times[i % len(st.times)]) for i, (g, m) in enumerate(zip(r["gx"], r["xm"]))))
+
+    @needs_node
+    def test_the_page_replays_the_account_the_same_way(self):
+        days = self.data["meta"]["sessions"]
+        st = self.cfg.strategy("Gap fade")
+        view = dict(s="Gap fade", vals={"spread": 4.0}, exit=whatif.exit_index(st, {"stop_pct": 40}), **{"from": days[0], "to": days[-1]})
+        got = run_page(dataset.render(self.data), "state.account", view)
+        want = whatif.evaluate(self.cfg, self.data, "Gap fade", {"spread": 4.0}, {"stop_pct": 40})["account"]
+        for side, key in (("a", "as_logged"), ("b", "proposed")):
+            g, w = got[side], want[key]
+            self.assertEqual((g["signals"], g["kept"], round(g["without"], 2), round(g["within"], 2), g["halts"], {k: (v["signals"], round(v["net"], 2)) for k, v in g["turned"].items()}),
+                             (w["signals"], w["kept"], w["after_tax_without_limits"], w["after_tax_with_limits"], w["sessions_stopped_by_daily_loss"],
+                              {k: (v["signals"], v["net"]) for k, v in w["turned_away"].items()}), key)
 
     def test_sensitivity_ranks_the_settings(self):
         out = whatif.sensitivity(self.cfg, self.data, "Gap fade")

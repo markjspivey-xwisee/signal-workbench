@@ -112,6 +112,14 @@ class Strategy:
 
 
 @dataclass(frozen=True)
+class Account:
+    """Limits of the whole account, across strategies. None switches a limit off. See account.py."""
+    daily_loss: float | None       # once a session's realised result is this far down, no new position that session
+    max_positions: int | None      # at most this many positions open at once
+    max_gross: float | None        # at most this much notional open at once
+
+
+@dataclass(frozen=True)
 class Source:
     adapter: str
     path: str | None
@@ -137,6 +145,7 @@ class Config:
     proposals: str = "proposals"  # folder where proposals are kept, and approved.json with the ones a person approved
     cache: str | None = ".workbench-cache"   # folder where minute bars already read are kept; None = keep nothing
     applied: tuple = ()           # what was read from approved.json, as sentences for the build log
+    account: Account | None = None
     hold_back: int = 0            # the last N sessions are kept out of every what-if and scored once, when a change is proposed
 
     def strategy(self, name):
@@ -419,10 +428,18 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
         cache = ".workbench-cache"
     if cache is not False and not isinstance(cache, str):
         raise ConfigError("[model] cache must be a folder name, or false to keep nothing between runs")
+    acct = raw.get("account") or {}
+    unknown = set(acct) - {"daily_loss", "max_positions", "max_gross"}
+    if unknown:
+        raise ConfigError(f"[account]: unknown key(s) {', '.join(sorted(unknown))}; it takes daily_loss, max_positions, max_gross")
+    limits = {k: _number(acct, k, "[account]", optional=True) for k in ("daily_loss", "max_positions", "max_gross")}
+    if any(v is not None and v <= 0 for v in limits.values()) or (limits["max_positions"] is not None and limits["max_positions"] != int(limits["max_positions"])):
+        raise ConfigError("[account] limits must be above 0, and max_positions a whole number; leave a limit out to switch it off")
+    account = Account(limits["daily_loss"], None if limits["max_positions"] is None else int(limits["max_positions"]), limits["max_gross"]) if acct else None
     hold_back = _number(model, "hold_back", "[model]", default=0.0)
     if hold_back != int(hold_back) or hold_back < 0:
         raise ConfigError("[model] hold_back must be a whole number of sessions, 0 or more")
-    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz, hold_back=int(hold_back),
+    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz, hold_back=int(hold_back), account=account,
                   rollover=None if rollover is None else parse_clock(rollover, "[workbench] session_rollover"),
                   notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
                   spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),

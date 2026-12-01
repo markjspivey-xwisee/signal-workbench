@@ -72,6 +72,11 @@ replay_step = 5                # minutes between the marks of the session replay
 cache = ".workbench-cache"     # minute bars already read are kept here and reused while their source file is unchanged; false = keep nothing
 hold_back = 0                  # keep the last N sessions out of every what-if: see "Sessions held back"
 
+[account]                      # optional: limits of the whole account, see "Account limits"
+daily_loss = 500               # once a session's realised result is this far down, no new position that session
+max_positions = 5              # at most this many positions open at once
+max_gross = 10000              # at most this much notional open at once
+
 [sources.signals]
 path = "signals.csv"           # adapter = "csv" is the default
 [sources.bars]
@@ -190,6 +195,31 @@ off to test all history at today's values.
 - The session replay follows the exit as configured: at each mark an open position is valued at the last minute
   close before the mark, and a closed one at its final result.
 - After-tax total = gross, less `tax_rate` of a positive gross, less fees.
+
+## Account limits
+
+A what-if scores each signal by itself. An account does not work that way: a daily loss limit stops the day, and a
+cap on open positions turns the next signal away. Which signals those are depends on the order things happened in.
+With an `[account]` table, the taken signals of **every strategy** are replayed as one account, session by session,
+minute by minute:
+
+- **`daily_loss`**: once the session's realised result (closed positions, after spread and fees) is that far down,
+  no new position is opened that session. Positions already open run to their own exit.
+- **`max_positions`**: a signal is turned away while that many positions are open. Signals that share a `position`
+  are legs of one position and count once.
+- **`max_gross`**: a signal is turned away when its notional would take the open notional above the cap.
+
+Inside one minute, entries are handled before exits (the conservative order for the two caps). A position opens in
+its signal's minute and closes in the minute its modelled exit happened. A signal with no modelled result cannot be
+placed in time and is left out.
+
+The page's "Account limits" card, the `account` block of a `what_if` answer and of a proposal's evidence, and the
+`summary` tool all show the same thing: the after-tax total without the limits and with them, how many signals each
+limit turned away and what those would have made, and so what the limits would have **forgone or saved**. In a
+what-if the selected strategy changes and the other strategies stay as logged.
+
+The other totals on the page and in the tools do **not** apply these limits. Leave a limit out to switch it off, and
+the table out for no limits at all. This is a replay of a modelled past: nothing here sizes or places an order.
 
 ## Which setting matters most
 
