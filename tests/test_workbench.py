@@ -48,7 +48,7 @@ PAGE_STUB = r"""
 // A stand-in for the browser: every element remembers what is written to it and accepts every call.
 const ELEMENTS = {};
 const blank = () => new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ? () => "" : k in t ? t[k] : (t[k] = blank()), set: (t, k, v) => (t[k] = v, true), apply: () => blank()});
-const document = {getElementById: id => ELEMENTS[id] || (ELEMENTS[id] = blank()), addEventListener() {}, createElement: () => blank()};
+const document = {getElementById: id => ELEMENTS[id] || (ELEMENTS[id] = blank()), addEventListener() {}, createElement: () => blank(), querySelectorAll: () => []};
 const location = {hash: HASH, href: ""}, history = {replaceState() {}}, navigator = {};
 """
 
@@ -402,6 +402,61 @@ class AnyStrategyShape(unittest.TestCase):
                                  (e["proposed"]["after_tax"], e["proposed"]["modelled"], e["real_or_noise"]["difference_after_tax"]))
                 self.assertEqual((got["kind"], got["sens"]), ("hold", sorted(names)))
                 self.assertTrue("Hold for" in got["exits"] and "Trailing stop" in got["exits"] and "180 minutes" in got["exits"])
+
+    def test_the_trade_chart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = sample.write(Path(tmp) / "p", seed=5, sessions=4)
+            toml = folder / "workbench.toml"
+            cfg = config.load(toml)
+            data = dataset.collect(cfg)
+            rows = data["rows"]
+            self.assertEqual(set(data["bars"]), {f"{r['d']}|{r['sym']}" for r in rows}, "every symbol-session with a signal keeps its bars")
+            for r in rows:
+                first, highs, lows, closes = data["bars"][f"{r['d']}|{r['sym']}"]
+                minutes = first if isinstance(first, list) else list(range(first, first + len(highs)))
+                self.assertTrue(len(minutes) == len(highs) == len(lows) == len(closes) and all(h >= c >= l for h, l, c in zip(highs, lows, closes)))
+                self.assertTrue(minutes[0] <= r["m"] and ("xm" not in r or max(m for m in r["xm"] if m is not None) <= minutes[-1]), "from before the signal to past its last exit")
+            self.assertIsInstance(data["bars"][f"{rows[0]['d']}|{rows[0]['sym']}"][0], int, "no minute missing: only the first is kept")
+            base = toml.read_text(encoding="utf-8")
+            for setting, want in (('chart = "taken"', {f"{r['d']}|{r['sym']}" for r in rows if r["o"] == "taken"}), ('chart = "none"', set())):
+                toml.write_text(base + f"\n[model]\n{setting}\n", encoding="utf-8")
+                self.assertEqual(set(dataset.collect(config.load(toml))["bars"]), want)
+            notes = []
+            toml.write_text(base + "\n[model]\nchart_max_bars = 2000\n", encoding="utf-8")
+            few = dataset.collect(config.load(toml), notes.append)["bars"]
+            self.assertTrue(0 < len(few) < len(data["bars"]) and sum(len(b[1]) for b in few.values()) <= 2000)
+            self.assertTrue(all(any(r["o"] == "taken" for r in rows if f"{r['d']}|{r['sym']}" == k) for k in few), "taken signals come first")
+            self.assertTrue(any("trade chart: minute bars kept for" in n for n in notes))
+            with self.assertRaisesRegex(config.ConfigError, "chart"):
+                config.parse({**BASE, "model": {"chart": "some"}})
+            if not NODE:
+                return
+            page, days = dataset.render(data), data["meta"]["sessions"]
+            look = "({trade: state.trade, head: ELEMENTS.tradehead.textContent, legs: ELEMENTS.tradelegs.innerHTML, note: ELEMENTS.tradenote.textContent, hidden: ELEMENTS.tradebox.hidden, day: state.rday})"
+            gap, ladder = cfg.strategy("Gap fade"), cfg.strategy("Evening ladder")
+            one = next(r for r in rows if cfg.strategies[r["s"]] is gap and r["o"] == "taken" and "gx" in r and "rt" in r and r["d"] == days[1])
+            moved = whatif.exit_index(gap, {"stop_pct": 10})
+            got = run_page(page, look, dict(s="Gap fade", exit=moved, open=one["id"], **{"from": days[0], "to": days[-1]}))
+            self.assertEqual((got["hidden"], got["day"], len(got["trade"])), (False, one["d"], 1))
+            leg = got["trade"][0]
+            self.assertEqual((leg["id"], leg["m"], leg["live"][0], leg["live"][2], leg["now"][0], leg["now"][2], leg["real"]),
+                             (one["id"], one["m"], one["xm"][gap.live_index], one["gx"][gap.live_index], one["xm"][moved], one["gx"][moved], one["rt"]))
+            self.assertIn(leg["live"][1], ("stop", "time"))
+            self.assertEqual(leg["live"][1] == "stop", one["gx"][gap.live_index] == -2000, "a fixed 20% stop is a loss of exactly 20%")
+            self.assertTrue(one["sym"] in got["head"] and "What-if exit" in got["legs"] and "Real fill" in got["legs"])
+            # a position entered in legs: all of them on one chart, the trailing stop named as such
+            third = next(r for r in rows if cfg.strategies[r["s"]] is ladder and r.get("w") == 0.2)
+            got = run_page(page, look, dict(s="Evening ladder", open=third["id"], **{"from": days[0], "to": days[-1]}))
+            legs = sorted((r for r in rows if r.get("pos") == third["pos"]), key=lambda r: r["m"])
+            self.assertEqual([t["id"] for t in got["trade"]], [r["id"] for r in legs])
+            self.assertTrue(f"position {third['pos']} (3 legs)" in got["head"] and "◂" in got["legs"] and "What-if exit" not in got["legs"])
+            whys = {t["live"][1] for r in rows if cfg.strategies[r["s"]] is ladder and "gx" in r
+                    for t in run_page(page, "state.trade", dict(s="Evening ladder", open=r["id"], **{"from": days[0], "to": days[-1]})) if t["id"] == r["id"]}
+            self.assertTrue(whys <= {"trailing stop", "time"} and "trailing stop" in whys, whys)
+            self.assertEqual(run_page(page, "[ELEMENTS.tradebox.hidden, state.trade ?? null]", dict(s="Gap fade", open="no-such-signal")), [True, None])
+            toml.write_text(base + '\n[model]\nchart = "none"\n', encoding="utf-8")
+            bare = run_page(dataset.render(dataset.collect(config.load(toml))), look, dict(s="Gap fade", open=one["id"], **{"from": days[0], "to": days[-1]}))
+            self.assertTrue(not bare["hidden"] and "No minute bars are kept" in bare["note"] and len(bare["trade"]) == 1)
 
     def test_a_jsonld_strategy_of_that_shape(self):
         with tempfile.TemporaryDirectory() as tmp:

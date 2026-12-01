@@ -76,6 +76,8 @@ price_check = 2.0              # see "Price check" above; 0 = off
 replay_step = 5                # minutes between the marks of the session replay
 cache = ".workbench-cache"     # minute bars already read are kept here and reused while their source file is unchanged; false = keep nothing
 hold_back = 0                  # keep the last N sessions out of every what-if: see "Sessions held back"
+chart = "all"                  # minute bars kept on the page for the trade chart: "all" signals, "taken" only, or "none"
+chart_max_bars = 400000        # and at most this many bars; taken signals and the latest sessions come first
 
 [account]                      # optional: limits of the whole account, see "Account limits"
 daily_loss = 500               # once a session's realised result is this far down, no new position that session
@@ -210,6 +212,29 @@ Beside each total, how bad it got on the way, from the net result (after spread 
   With twenty sessions or fewer it is simply the worst session; `tail_sessions` says how many it covers.
 
 Two settings with the same total are not the same if one of them got there through a hole twice as deep.
+
+## Trade replay
+
+The session replay steps one session through the day. Click any row of it, or any row of the signals table, and the
+card opens a **trade chart** underneath: that symbol's minute bars for the session (each grey stick a minute's high
+to low, the line joining the closes), with
+
+- a triangle at every entry: filled when the signal was taken, hollow when it was not, and every leg of a position
+  numbered when signals share a `position`;
+- a cross where the **configured exit** closed each leg, and a second cross where the **what-if exit** would have,
+  when another exit is selected;
+- the stop and the target of the clicked signal as dashed lines from its entry to its exit (a trailing stop is drawn
+  as it moved), and the time exit as an upright line;
+- a ring at the real fill and the real close, when the trades table gives `entry_time` and `exit_time`.
+
+The slider and the Play button of the session replay move a cursor across the chart and shade what was still to
+come. The table under the chart says, for every leg, how it left (stop, target, trailing stop or time), when, at
+what price, and its modelled and real result. The open chart is part of the page address, so a copied link reopens
+it.
+
+The bars come with the page: from half an hour before a symbol's first signal to a little past the latest it could
+be held. That is most of a page's size. `[model] chart = "taken"` keeps bars for taken signals only, `"none"` keeps
+none, and `chart_max_bars` caps the total. Exits are modelled on minute bars; they are not fills.
 
 ## Model against real
 

@@ -197,6 +197,8 @@ class Config:
     cache: str | None = ".workbench-cache"   # folder where minute bars already read are kept; None = keep nothing
     applied: tuple = ()           # what was read from approved.json, as sentences for the build log
     account: Account | None = None
+    chart: str = "all"            # minute bars kept on the page for the trade chart: "all" signals, "taken" only, or "none"
+    chart_max_bars: int = 400_000  # and at most this many of them: taken signals first, the latest sessions first
     hold_back: int = 0            # the last N sessions are kept out of every what-if and scored once, when a change is proposed
 
     def strategy(self, name):
@@ -508,10 +510,16 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
     if any(v is not None and v <= 0 for v in limits.values()) or (limits["max_positions"] is not None and limits["max_positions"] != int(limits["max_positions"])):
         raise ConfigError("[account] limits must be above 0, and max_positions a whole number; leave a limit out to switch it off")
     account = Account(limits["daily_loss"], None if limits["max_positions"] is None else int(limits["max_positions"]), limits["max_gross"]) if acct else None
+    chart = model.get("chart", "all")
+    if chart not in ("all", "taken", "none"):
+        raise ConfigError("[model] chart must be \"all\", \"taken\" or \"none\": which signals keep their minute bars on the page for the trade chart")
+    chart_max = _number(model, "chart_max_bars", "[model]", default=400_000.0)
+    if chart_max != int(chart_max) or chart_max < 0:
+        raise ConfigError("[model] chart_max_bars must be a whole number, 0 or more")
     hold_back = _number(model, "hold_back", "[model]", default=0.0)
     if hold_back != int(hold_back) or hold_back < 0:
         raise ConfigError("[model] hold_back must be a whole number of sessions, 0 or more")
-    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz, hold_back=int(hold_back), account=account,
+    return Config(title=str(wb.get("title", "Signal workbench")), timezone=tz, hold_back=int(hold_back), account=account, chart=chart, chart_max_bars=int(chart_max),
                   rollover=rollover,
                   notional=notional, tax_rate=tax, fee_column=str(costs.get("fee_column", "fee_pct")),
                   spread_column=str(costs.get("spread_column", "spread_pct")), price_check=price_check, replay_step=int(replay_step),

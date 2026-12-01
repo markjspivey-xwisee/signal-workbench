@@ -58,7 +58,8 @@ table.heat td.none{cursor:default;color:var(--muted)}
 .scale{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:8px}
 .scale i{display:inline-block;width:120px;height:8px;border-radius:4px;background:linear-gradient(90deg,color-mix(in oklab,var(--down) 60%,var(--mid)),var(--mid),color-mix(in oklab,var(--up) 60%,var(--mid)))}
 #replayRange{flex:1;min-width:180px;accent-color:var(--accent)}
-table.pick tbody tr{cursor:pointer}table.pick tbody tr:hover td{background:var(--chip)}
+.legend{flex-wrap:wrap}.legend svg{vertical-align:middle;margin-right:5px}
+table.pick tbody tr{cursor:pointer}table.pick tbody tr.open td{background:var(--chip)}table.pick tbody tr:hover td{background:var(--chip)}
 </style>
 </head>
 <body>
@@ -118,7 +119,14 @@ table.pick tbody tr{cursor:pointer}table.pick tbody tr:hover td{background:var(-
   <div class="legend"><span><span class="key" style="background:var(--s1)"></span>As logged</span><span><span class="key" style="background:var(--s2)"></span>What-if</span></div>
   <div class="plot" id="replay"><div class="tip"></div></div>
   <div class="note" id="rnote"></div>
-  <div class="scroll"><table id="rtable"></table></div>
+  <div class="scroll"><table id="rtable" class="pick"></table></div>
+  <div id="tradebox" hidden>
+    <div class="bar" style="margin:16px 0 6px"><h2 id="tradehead" style="margin:0;flex:1"></h2><button id="tradeclose">Close the chart</button></div>
+    <div class="legend" id="tradelegend"></div>
+    <div class="plot" id="trade"><div class="tip"></div></div>
+    <div class="note" id="tradenote"></div>
+    <div class="scroll"><table id="tradelegs"></table></div>
+  </div>
 </div>
 <div class="card"><h2>Signals</h2>
   <div class="bar"><input type="text" id="q" placeholder="Filter by symbol or detail" aria-label="Filter signals"><select id="fo" aria-label="Filter by outcome"></select>
@@ -139,7 +147,7 @@ const amount = (v, unit) => unit === "clock" ? (v == null ? "" : clock(Math.roun
 const clock =m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
 const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5, HELD = M.held_back || [];
 for (const st of S) st.conds = st.rules.flatMap(r => r.conds);
-const state = {tried: new Set(), sliding: false, s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
+const state = {tried: new Set(), sliding: false, open: null, cursor: null, s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
 let timer = null;
 
 function label(st, key) {
@@ -399,6 +407,7 @@ function draw() {
   drawExitGrid(st, wtaken);
   drawReplay(st);
   drawSignals(st, rows);
+  markOpen();
   $("foot").textContent = `One modelled position is ${money(st.notional)} per signal (times the signal's weight, where it has one), entered at the signal price. Signals that share a position are its legs. Stop is checked before target inside a minute. After-tax = gross, less ${Math.round(M.tax_rate * 100)}% of a gain, less fees. This is a model, not an account statement.`;
   saveHash();
 }
@@ -599,7 +608,7 @@ function drawReplay(st) {
   const show = !!set.length;
   $("replay").style.display = $("rtable").style.display = show ? "" : "none";
   $("replayRange").disabled = $("play").disabled = !show;
-  if (!show) { $("rnote").textContent = "No taken signal with a modelled result in this session."; $("rclock").textContent = ""; stopPlay(); return; }
+  if (!show) { $("rnote").textContent = "No taken signal with a modelled result in this session."; $("rclock").textContent = ""; stopPlay(); state.cursor = null; drawTrade(st); return; }
   const first = Math.min(...set.map(r => r.p[0])) - 1, lastSlot = Math.max(...set.map(r => r.p[0] + r.p[1].length - 1));
   const slots = Array.from({length: lastSlot - first + 1}, (_, i) => first + i);
   const value = (r, k) => {                              // net modelled dollars of one signal at mark k; null before it opens
@@ -619,10 +628,123 @@ function drawReplay(st) {
   const list = set.filter(r => k >= r.p[0]).sort((x, y) => x.m - y.m);
   $("rtable").innerHTML = `<thead><tr><th>Entered</th><th>Symbol</th><th>As logged</th><th>What-if</th><th>At ${clock(k * STEP)}</th><th class="r">Modelled, after costs</th></tr></thead><tbody>`
     + (list.length ? list.map(r => { const v = value(r, k);
-      return `<tr><td>${r.t}</td><td>${esc(r.sym)}</td><td><span class="chip ${r.o === "taken" ? "taken" : ""}">${esc(label(st, r.o))}</span></td><td><span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span></td>
+      return `<tr data-open="${esc(r.id)}" tabindex="0" title="Click to chart this signal"><td>${r.t}</td><td>${esc(r.sym)}</td><td><span class="chip ${r.o === "taken" ? "taken" : ""}">${esc(label(st, r.o))}</span></td><td><span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span></td>
         <td>${open(r) ? "open" : "closed"}</td><td class="r ${cls(v)}">${money(v)}</td></tr>`; }).join("") : `<tr><td colspan="6" class="dim">Nothing entered yet at this time.</td></tr>`) + "</tbody>";
-  $("rnote").textContent = `Marks every ${STEP} minutes. An open position is valued at the last minute close before the mark.`
+  $("rnote").textContent = `Marks every ${STEP} minutes. An open position is valued at the last minute close before the mark. Click a row, here or in the signals table, to chart that signal on its minute bars.`
     + (state.exit !== st.live ? " The replay always uses the configured exit, not the exit selected above." : "");
+  state.cursor = state.rslot < slots.length - 1 ? k * STEP : null;     // at the end of the day nothing is still to come
+  drawTrade(st);
+}
+// ---- Trade replay: one position on its symbol's minute bars, with every leg, the exits and the real fills.
+function barsOf(day, sym) {
+  const b = DATA.bars && DATA.bars[day + "|" + sym];
+  return b ? {m: Array.isArray(b[0]) ? b[0] : b[1].map((_, i) => b[0] + i), h: b[1], l: b[2], c: b[3]} : null;
+}
+// Where and how a signal leaves under exit `ix`: the minute, the price, why, and the levels that were in force.
+function exitInfo(st, r, ix) {
+  if (!r.gx || r.gx[ix] == null) return null;
+  const sign = r.side === "short" ? -1 : 1, [a, b, c] = exitParts(st, ix), stop = st.stops[a], target = st.targets[b], bps = r.gx[ix];
+  const end = st.time_kind === "hold" ? Math.min(r.m + st.tv[c], st.latest_m ?? Infinity) : st.tv[c];
+  const builtin = st.exit_model === "fixed" || st.exit_model === "trailing";
+  const why = !builtin ? "exit" : st.exit_model === "fixed" && stop != null && bps === -Math.round(stop * 100) ? "stop" : target != null && bps === Math.round(target * 100) ? "target"
+    : st.exit_model === "trailing" && stop != null && r.xm[ix] < end - 1 ? "trailing stop" : "time";
+  return {minute: r.xm[ix], price: r.px * (1 + sign * bps / 10000), bps, why, end, stop: builtin ? stop : null, target: builtin ? target : null,
+    stopPx: stop == null ? null : r.px * (1 - sign * stop / 100), targetPx: target == null ? null : r.px * (1 + sign * target / 100)};
+}
+// A trailing stop as it stood going into each minute after the signal, up to the exit: [[minute, level], ...].
+function trailingPath(r, bars, stop, until) {
+  const short = r.side === "short", out = [];
+  let best = r.px;
+  for (let i = 0; i < bars.m.length; i++) {
+    if (bars.m[i] <= r.m) continue;
+    if (bars.m[i] > until) break;
+    out.push([bars.m[i], short ? best * (1 + stop / 100) : best * (1 - stop / 100)]);
+    best = short ? Math.min(best, bars.l[i]) : Math.max(best, bars.h[i]);
+  }
+  return out;
+}
+function markOpen() { for (const tr of document.querySelectorAll("tr[data-open]")) tr.classList.toggle("open", tr.dataset.open === state.open); }
+function drawTrade(st) {
+  const r = state.open == null ? null : ROWS.find(x => x.id === state.open && x.s === state.s && x.d >= state.from && x.d <= state.to);
+  $("tradebox").hidden = !r;
+  markOpen();
+  if (!r) return;
+  const position = ROWS.filter(x => x.s === r.s && x.d === r.d && (r.pos ? x.pos === r.pos : x.id === r.id)).sort((x, y) => x.m - y.m);
+  const legs = position.filter(x => x.sym === r.sym), bars = barsOf(r.d, r.sym), sign = r.side === "short" ? -1 : 1, moved = state.exit !== st.live && !r.hb;
+  for (const x of legs) x._w = whatIf(st, x, state.vals);
+  $("tradehead").textContent = `Trade replay: ${r.sym}, ${r.d}` + (r.pos ? `, position ${r.pos} (${position.length} leg${position.length === 1 ? "" : "s"})` : "");
+  const px = v => v == null ? "–" : "$" + (Math.abs(v) >= 100 ? v.toFixed(2) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toFixed(4));
+  const pct = bps => (bps > 0 ? "+" : bps < 0 ? "−" : "") + Math.abs(bps / 100).toFixed(2) + "%";
+  const said = e => e ? `${e.why} at ${clock(e.minute)}, ${px(e.price)} (${pct(e.bps)})` : "–";
+  const info = legs.map(x => ({x, live: exitInfo(st, x, st.live), now: moved ? exitInfo(st, x, state.exit) : null}));
+  state.trade = info.map(i => ({id: i.x.id, m: i.x.m, live: i.live && [i.live.minute, i.live.why, i.live.bps], now: i.now && [i.now.minute, i.now.why, i.now.bps], real: i.x.rt || null}));
+  $("tradelegs").innerHTML = `<thead><tr><th>Leg</th><th>Entered</th><th class="r">Price</th><th class="r">Share</th><th>As logged</th><th>What-if</th><th>Configured exit</th>${moved ? "<th>What-if exit</th>" : ""}<th class="r">Modelled, after costs</th>${M.has_trades ? "<th>Real fill</th><th class=\"r\">Real</th>" : ""}</tr></thead><tbody>`
+    + info.map(({x, live, now}, i) => { const u = usd(st, x, st.live), net = u == null ? null : u - fee(st, x);
+      return `<tr><td>${i + 1}${x.id === r.id && legs.length > 1 ? " ◂" : ""}</td><td>${x.t}</td><td class="r">${px(x.px)}</td><td class="r">${x.w ?? 1}</td>
+        <td><span class="chip ${x.o === "taken" ? "taken" : ""}">${esc(label(st, x.o))}</span></td><td><span class="chip ${x._w === "taken" ? "taken" : ""}">${esc(label(st, x._w))}</span></td>
+        <td>${esc(said(live))}</td>${moved ? `<td>${esc(said(now))}</td>` : ""}<td class="r ${cls(net)}">${net == null ? `<span class="dim">${esc(x.mn || "not modelled")}</span>` : money(net)}</td>
+        ${M.has_trades ? `<td>${x.rt ? esc(`${x.rt[0] == null ? "" : clock(x.rt[0]) + " "}${px(x.rt[1])} → ${x.rt[2] == null ? "" : clock(x.rt[2]) + " "}${px(x.rt[3])}`) : ""}</td><td class="r ${cls(x.real)}">${x.real == null ? "" : money(x.real)}</td>` : ""}</tr>`; }).join("") + "</tbody>";
+  const others = position.length - legs.length;
+  const box = $("trade"), tip = box.querySelector(".tip");
+  box.querySelector("svg")?.remove();
+  if (!bars) { $("tradelegend").innerHTML = ""; $("tradenote").textContent = "No minute bars are kept on this page for this symbol and session, so there is no chart (see [model] chart and chart_max_bars)."; return; }
+  const key = (shape, text) => `<span><svg width="14" height="14" viewBox="-7 -7 14 14">${shape}</svg>${text}</span>`;
+  const tri = (x, y, up, fill, stroke) => `<path d="M${x} ${y + (up ? -6 : 6)}L${x + 5} ${y + (up ? 4 : -4)}L${x - 5} ${y + (up ? 4 : -4)}Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+  const cross = (x, y, color) => `<path d="M${x - 4} ${y - 4}L${x + 4} ${y + 4}M${x - 4} ${y + 4}L${x + 4} ${y - 4}" stroke="${color}" stroke-width="2.4" stroke-linecap="round"/>`;
+  const ring = (x, y) => `<circle cx="${x}" cy="${y}" r="4" fill="none" stroke="var(--ink)" stroke-width="1.6"/>`;
+  $("tradelegend").innerHTML = key(tri(0, 0, sign > 0, "var(--ink)", "var(--ink)"), `entry (${r.side}), filled when taken`) + key(cross(0, 0, "var(--s1)"), "configured exit")
+    + (moved ? key(cross(0, 0, "var(--s2)"), "what-if exit") : "") + (legs.some(x => x.rt) ? key(ring(0, 0), "real fill and close") : "")
+    + key(`<line x1="-6" x2="6" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 2"/>`, "stop") + key(`<line x1="-6" x2="6" stroke="var(--good)" stroke-width="2" stroke-dasharray="4 2"/>`, "target")
+    + key(`<line y1="-6" y2="6" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="3 2"/>`, "time exit");
+  const W = 720, H = 320, L = 56, R = 16, T = 14, B = 26, n = bars.m.length, m0 = bars.m[0], m1 = bars.m[n - 1];
+  const focus = info.find(i => i.x.id === r.id);
+  let lo = Math.min(...bars.l), hi = Math.max(...bars.h);
+  const span = hi - lo || hi * 0.01 || 1, levels = [];
+  for (const e of [focus.live, focus.now]) if (e) for (const v of [e.stopPx, e.targetPx]) if (v != null && v > lo - span && v < hi + span) levels.push(v);
+  for (const i of info) { levels.push(i.x.px); if (i.x.rt) levels.push(i.x.rt[1], i.x.rt[3]); }
+  lo = Math.min(lo, ...levels); hi = Math.max(hi, ...levels);
+  const pad = (hi - lo) * 0.06 || 0.01; lo -= pad; hi += pad;
+  const x = m => L + (m1 === m0 ? 0.5 : (Math.max(m0, Math.min(m1, m)) - m0) / (m1 - m0)) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const inside = v => v != null && v >= lo && v <= hi;
+  let sticks = "", line = "";
+  for (let i = 0; i < n; i++) { const X = x(bars.m[i]).toFixed(1); sticks += `M${X} ${y(bars.h[i]).toFixed(1)}V${y(bars.l[i]).toFixed(1)}`; line += (i ? "L" : "M") + X + " " + y(bars.c[i]).toFixed(1); }
+  const ticks = [lo + pad, (lo + hi) / 2, hi - pad];
+  const exitLines = (i, e, faint) => { if (!e) return ""; const x0 = x(i.x.m), x1 = x(e.minute), o = faint ? ' opacity="0.55"' : "", dash = faint ? "2 3" : "5 3"; let out = "";
+    if (e.stop != null && st.exit_model === "trailing") { const pts = trailingPath(i.x, bars, e.stop, e.minute).filter(p => inside(p[1]));
+      if (pts.length) out += `<path d="${pts.map((p, k) => (k ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1)).join("")}" fill="none" stroke="var(--bad)" stroke-width="1.5" stroke-dasharray="${dash}"${o}/>`; }
+    else if (inside(e.stopPx)) out += `<line x1="${x0}" x2="${x1}" y1="${y(e.stopPx)}" y2="${y(e.stopPx)}" stroke="var(--bad)" stroke-width="1.5" stroke-dasharray="${dash}"${o}/>`;
+    if (inside(e.targetPx)) out += `<line x1="${x0}" x2="${x1}" y1="${y(e.targetPx)}" y2="${y(e.targetPx)}" stroke="var(--good)" stroke-width="1.5" stroke-dasharray="${dash}"${o}/>`;
+    if (e.end - 1 <= m1 + 1) out += `<line x1="${x(e.end)}" x2="${x(e.end)}" y1="${T}" y2="${H - B}" stroke="var(--ink2)" stroke-dasharray="3 3"${o}/>`;
+    return out; };
+  const cursor = state.cursor != null && state.rday === r.d && state.cursor >= m0 && state.cursor < m1 ? state.cursor : null;
+  const svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Minute bars of ${esc(r.sym)} on ${r.d} with the entry, the exits and the stop and target levels">
+    ${ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${px(t)}</text>`).join("")}
+    <text x="${L}" y="${H - 6}" font-size="11" fill="var(--muted)">${clock(m0)}</text><text x="${W - R}" y="${H - 6}" font-size="11" fill="var(--muted)" text-anchor="end">${clock(m1)}</text>
+    <path d="${sticks}" stroke="var(--axis)" stroke-width="1"/><path d="${line}" fill="none" stroke="var(--ink2)" stroke-width="1.5" stroke-linejoin="round"/>
+    ${exitLines(focus, focus.live, false)}${moved ? exitLines(focus, focus.now, true) : ""}
+    ${cursor == null ? "" : `<rect x="${x(cursor)}" y="${T}" width="${W - R - x(cursor)}" height="${H - T - B}" fill="var(--surface)" opacity="0.72"/><line x1="${x(cursor)}" x2="${x(cursor)}" y1="${T}" y2="${H - B}" stroke="var(--ink2)" stroke-dasharray="3 3"/>`}
+    ${info.map(i => (i.x.rt ? (i.x.rt[0] == null ? "" : ring(x(i.x.rt[0]), y(i.x.rt[1]))) + (i.x.rt[2] == null ? "" : ring(x(i.x.rt[2]), y(i.x.rt[3]))) : "")
+      + (i.live && i.live.minute <= m1 ? cross(x(i.live.minute), y(i.live.price), "var(--s1)") : "") + (i.now && i.now.minute <= m1 ? cross(x(i.now.minute), y(i.now.price), "var(--s2)") : "")).join("")}
+    ${info.map((i, k) => tri(x(i.x.m), y(i.x.px), sign > 0, i.x.o === "taken" ? "var(--ink)" : i.x._w === "taken" ? "var(--s2)" : "var(--surface)", i.x.o !== "taken" && i.x._w === "taken" ? "var(--s2)" : "var(--ink)")
+      + (legs.length > 1 ? `<text x="${x(i.x.m)}" y="${y(i.x.px) + (sign > 0 ? 17 : -10)}" text-anchor="middle" font-size="10" fill="var(--ink2)">${k + 1}</text>` : "")).join("")}
+    <line class="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  box.insertAdjacentHTML("beforeend", svg);
+  const el = box.querySelector("svg"), hair = el.querySelector(".cross");
+  el.querySelector(".hit").addEventListener("pointermove", ev => {
+    const rect = el.getBoundingClientRect(), at = m0 + ((ev.clientX - rect.left) / rect.width * W - L) / (W - L - R) * (m1 - m0);
+    let i = 0; while (i < n - 1 && Math.abs(bars.m[i + 1] - at) <= Math.abs(bars.m[i] - at)) i++;
+    hair.setAttribute("x1", x(bars.m[i])); hair.setAttribute("x2", x(bars.m[i])); hair.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${clock(bars.m[i])}</b><br>high ${px(bars.h[i])}<br>low ${px(bars.l[i])}<br>close ${px(bars.c[i])}`;
+    tip.style.display = "block"; tip.style.left = Math.max(0, Math.min(x(bars.m[i]) / W * rect.width + 12, rect.width - 170)) + "px"; tip.style.top = "8px";
+  });
+  el.addEventListener("pointerleave", () => { tip.style.display = "none"; hair.setAttribute("visibility", "hidden"); });
+  const far = [focus.live, focus.now].filter(Boolean).flatMap(e => [["stop", e.stopPx], ["target", e.targetPx]]).filter(([, v]) => v != null && !inside(v) && st.exit_model !== "trailing");
+  $("tradenote").textContent = `Each grey stick is one minute's high to low, and the line joins the closes. The stop and target lines belong to ${legs.length > 1 ? "the leg marked ◂" : "this signal"} and run from its entry to its exit.`
+    + (far.length ? ` Off the chart: ${[...new Set(far.map(([k, v]) => `${k} at ${px(v)}`))].join(", ")}.` : "")
+    + (st.exit_model !== "fixed" && st.exit_model !== "trailing" ? " This strategy prices exits with its own model, so no stop or target line is drawn." : "")
+    + (others ? ` ${others} other leg${others === 1 ? "" : "s"} of this position ${others === 1 ? "is" : "are"} in another symbol.` : "")
+    + (cursor != null ? ` The shaded part is still to come at ${clock(cursor)}, the time of the session replay above.` : state.rday === r.d ? " Move the slider of the session replay above, or press Play, to step through the day." : "")
+    + (r.hb ? " This session is held back: it shows as logged only." : "") + " Prices are modelled on minute bars, not fills.";
 }
 function stopPlay() { if (timer) { clearInterval(timer); timer = null; } $("play").setAttribute("aria-pressed", "false"); $("play").textContent = "Play"; }
 function startPlay() {
@@ -644,9 +766,10 @@ function drawSignals(st, rows) {
   const cols = st.columns.filter(c => c !== "price"), list = filtered(st, rows), dir = state.sort[1];
   const shown = list.slice(0, 500);
   const th = (k, t, r) => `<th data-sort="${esc(k)}" tabindex="0"${r ? ' class="r"' : ""}>${esc(t)}${state.sort[0] === k ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`;
+  $("signals").className = "pick";
   $("signals").innerHTML = `<thead><tr>${th("d", "Time")}${th("sym", "Symbol")}${th("px", "Price", 1)}${cols.map(c => th(c, c, 1)).join("")}${th("o", "Outcome")}${th("w", "What-if")}${th("usd", "Modelled", 1)}${M.has_trades ? th("real", "Real", 1) : ""}<th>Detail</th></tr></thead><tbody>`
     + shown.map(r => { const u = usd(st, r), net = u == null ? null : u - fee(st, r);
-      return `<tr><td>${r.d} ${r.t}</td><td>${esc(r.sym)}</td><td class="r">${r.px == null ? "" : num(r.px)}</td>${cols.map(c => `<td class="r">${num(measure(r, c))}</td>`).join("")}
+      return `<tr data-open="${esc(r.id)}" title="Click to chart this signal"><td>${r.d} ${r.t}</td><td>${esc(r.sym)}</td><td class="r">${r.px == null ? "" : num(r.px)}</td>${cols.map(c => `<td class="r">${num(measure(r, c))}</td>`).join("")}
         <td><span class="chip ${r.o === "taken" ? "taken" : ""}"${r.lk ? ' title="Stopped for something no rule measures: no slider lets it through"' : ""}>${esc(label(st, r.o))}${r.lk ? " ·" : ""}</span></td><td>${r._w === r.o ? "" : `<span class="chip ${r._w === "taken" ? "taken" : ""}">${esc(label(st, r._w))}</span>`}</td>
         <td class="r ${cls(net)}">${net == null && r.mn ? `<span class="dim" title="${esc(r.mn)}">not modelled</span>` : money(net)}</td>${M.has_trades ? `<td class="r ${cls(r.real)}">${r.real == null ? "" : money(r.real)}</td>` : ""}
         <td>${r.pos ? `<span class="chip" title="Signals that share a position are legs of it">${esc(r.pos)}</span> ` : ""}${esc(r.det || "")}${r.mn ? `<span class="dim">${r.det ? " · " : ""}Not modelled: ${esc(r.mn)}</span>` : ""}</td></tr>`; }).join("") + "</tbody>";
@@ -672,6 +795,7 @@ function saveHash() {
   if (Object.keys(vals).length) view.vals = vals;
   if (state.exit !== st.live) view.exit = state.exit;
   if (!state.anchor) view.anchor = false;
+  if (state.open != null) view.open = state.open;
   try { history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(view))); } catch (e) { /* some viewers forbid it; the page works without */ }
 }
 function loadHash() {
@@ -687,6 +811,8 @@ function loadHash() {
     if (view.anchor === false) state.anchor = false;
     for (const c of st.conds) { const v = view.vals && view.vals[c.id]; if (typeof v === "number" && v >= c.min && v <= c.max) state.vals[c.id] = v; }
     if (Number.isInteger(view.exit) && view.exit >= 0 && view.exit < st.stops.length * st.targets.length * st.times.length) state.exit = view.exit;
+    const opened = ROWS.find(r => r.id === view.open && r.s === i);
+    if (opened) { state.open = opened.id; state.rday = opened.d; }
   } catch (e) { /* no view in the address, or not one of ours */ }
 }
 
@@ -698,19 +824,22 @@ function pickCell(t) {
 }
 document.addEventListener("click", ev => {
   const t = ev.target;
-  if (t.closest("#tabs button")) { state.s = +t.dataset.i; state.fo = ""; state.rslot = null; stopPlay(); resetStrategy(); drawControls(); draw(); }
+  if (t.closest("#tabs button")) { state.s = +t.dataset.i; state.fo = ""; state.rslot = null; state.open = null; stopPlay(); resetStrategy(); drawControls(); draw(); }
   else if (t.id === "latest") setRange(1); else if (t.id === "last5") setRange(5); else if (t.id === "all") setRange(DAYS.length);
   else if (t.id === "reset") { resetStrategy(); drawControls(); draw(); }
   else if (t.id === "csv") downloadCsv();
   else if (t.id === "play") { timer ? stopPlay() : startPlay(); }
   else if (t.id === "copy") { const done = () => { t.textContent = "Link copied"; setTimeout(() => t.textContent = "Copy link to this view", 1500); };
     navigator.clipboard ? navigator.clipboard.writeText(location.href).then(done, () => prompt("Copy this link", location.href)) : prompt("Copy this link", location.href); }
+  else if (t.id === "tradeclose") { state.open = null; drawTrade(S[state.s]); saveHash(); }
+  else if (t.closest("tr[data-open]")) { const row = ROWS.find(r => r.id === t.closest("tr[data-open]").dataset.open && r.s === state.s);
+    if (row) { state.open = row.id; if (state.rday !== row.d) { state.rday = row.d; state.rslot = null; } stopPlay(); drawReplay(S[state.s]); saveHash(); $("tradebox").scrollIntoView({behavior: "smooth", block: "nearest"}); } }
   else if (t.closest("tr[data-sens]")) { const e = state.sens[+t.closest("tr[data-sens]").dataset.sens];
     if (e && e.v) { if (e.setting.startsWith("exit.")) state.exit = e.ix; else state.vals[e.setting] = e.best; drawControls(); draw(); } }
   else if (t.dataset && (t.dataset.gx != null || t.dataset.xa != null)) pickCell(t);
   else if (t.dataset && t.dataset.sort) { state.sort = [t.dataset.sort, state.sort[0] === t.dataset.sort ? -state.sort[1] : 1]; draw(); }
 });
-document.addEventListener("keydown", ev => { const d = ev.target.dataset; if (ev.key === "Enter" && d && (d.sort || d.gx != null || d.xa != null || d.sens != null)) ev.target.click(); });
+document.addEventListener("keydown", ev => { const d = ev.target.dataset; if (ev.key === "Enter" && d && (d.sort || d.gx != null || d.xa != null || d.sens != null || d.open != null)) ev.target.click(); });
 document.addEventListener("input", ev => {
   const t = ev.target;
   if (t.dataset.key) { state.vals[t.dataset.key] = +t.value; state.sliding = true; draw(); state.sliding = false; }   // counted when the slider is let go

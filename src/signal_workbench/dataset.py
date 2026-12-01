@@ -94,6 +94,7 @@ def _collect(config: Config, log):
         log(f"held back: the last {len(held)} session(s), {held[0]} to {held[-1]}, are kept out of every what-if" if len(held) < len(by_day)
             else f"held back: [model] hold_back = {config.hold_back} covers every session, so no what-if can be scored")
     exits = {st.name: exit_model(st.exit_model) for st in config.strategies}
+    charts = {}                                               # (day, symbol) -> (a taken signal is on it, the bars of the trade chart)
     rows, columns, modelled_days = [], collections.defaultdict(set), set()
     for day in sorted(by_day):
         items = sorted(by_day[day], key=lambda x: (x[0], x[1].id))
@@ -119,6 +120,11 @@ def _collect(config: Config, log):
                 row["pos"] = s.position
             mine = bars.get(s.symbol, ())
             after = [(b[0], b[2], b[3], b[4]) for b in mine if b[0] > minute]
+            if mine and config.chart != "none" and (config.chart == "all" or s.outcome == "taken"):
+                # for the trade chart: from half an hour before the signal to a little past the latest it could be held
+                first, last = minute - 30, max(st.ends(minute)) + 5
+                was = charts.get((day, s.symbol))
+                charts[(day, s.symbol)] = (bool(was and was[0]) or s.outcome == "taken", min(first, was[1]) if was else first, max(last, was[2]) if was else last, mine)
             if bars_source is None:
                 pass
             elif s.unmodelled:
@@ -174,10 +180,24 @@ def _collect(config: Config, log):
         strategies.append(dict(
             name=st.name, side=st.side, notional=st.notional, live=st.live_index, stops=list(st.stops), targets=list(st.targets),
             times=[st.time_text(t) for t in st.times], time_kind=st.time_kind, exit_model=st.exit_model, latest=None if st.latest is None else clock(st.latest),
+            tv=list(st.times), latest_m=st.latest,            # the time axis and the clock cap as numbers, for the trade chart
             fee=st.default_fee_pct, spread=st.default_spread_pct,
             rules=[dict(key=r.key, label=r.label, conds=[dict(id=c.id, label=c.label, col=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
                                                               step=c.step, missing=c.missing, unit=c.unit, group=c.group) for c in r.conditions]) for r in st.rules],
             columns=sorted(columns[st.name])))
+    chart, kept = {}, 0
+    for (day, symbol), (taken, first, last, mine) in sorted(charts.items(), key=lambda kv: (not kv[1][0], [-ord(c) for c in kv[0][0]], kv[0][1])):
+        window = [b for b in mine if first <= b[0] <= last]
+        if kept + len(window) > config.chart_max_bars:
+            continue
+        kept += len(window)
+        minutes = [b[0] for b in window]
+        tidy = lambda i: [float(f"{b[i]:.6g}") for b in window]
+        # [first minute, highs, lows, closes] when no minute is missing, else [minutes, highs, lows, closes]
+        chart[f"{day}|{symbol}"] = [minutes[0] if minutes == list(range(minutes[0], minutes[0] + len(minutes))) else minutes, tidy(2), tidy(3), tidy(4)]
+    if len(chart) < len(charts):
+        log(f"trade chart: minute bars kept for {len(chart)} of {len(charts)} symbol-sessions ([model] chart_max_bars = {config.chart_max_bars}); "
+            "taken signals and the latest sessions come first")
     off_tape = sum(1 for r in rows if r.get("mn", "").startswith("signal price"))
     if off_tape:
         log(f"{off_tape} signal(s) not modelled: the signal price is far from what traded (see [model] price_check)")
@@ -188,7 +208,7 @@ def _collect(config: Config, log):
                 tax_rate=config.tax_rate, fee_column=config.fee_column, spread_column=config.spread_column, sessions=sorted(by_day),
                 modelled_sessions=sorted(modelled_days), has_bars=bars_source is not None, has_trades=trades_source is not None, version=__version__,
                 held_back=held, revealed=True)
-    return dict(meta=meta, strategies=strategies, rows=rows)
+    return dict(meta=meta, strategies=strategies, rows=rows, bars=chart)
 
 
 def render(data) -> str:
