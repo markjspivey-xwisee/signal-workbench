@@ -4,6 +4,9 @@ A person can connect their own Claude or ChatGPT session to the workbench and as
 changes, and propose the ones worth making. The model runs on that person's subscription. The workbench holds no API
 key and never calls a model itself: it only answers the questions a connected session asks.
 
+That is the default and everything on this page but the last section is about it. Someone with an API key of their
+own and no chat session to connect can switch on a second way, described at the end: "An API key of your own".
+
 The connection is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server.
 
 ## What a connected session can and cannot do
@@ -178,6 +181,51 @@ are kept in `.workbench-cache`, so only the first start after new data is slow: 
 2,700 signals over 41 sessions of whole-market minute files. After that answers are immediate until a source file
 changes. The graph resource is
 large (megabytes for a few thousand signals): fine for a tool to load, too big for a model to read whole.
+
+## An API key of your own (optional, off by default)
+
+`signal-workbench ask` puts one question to a model directly and prints the answer. It exists for a person who has a
+model API key and would rather not connect a chat app. Nothing above needs it, and it does nothing until you switch
+it on:
+
+```toml
+[agents.api]
+enabled = true
+key_env = "ANTHROPIC_API_KEY"   # the NAME of an environment variable, never the key
+# model = "claude-opus-5-5"     # the default
+# effort = "high"               # low, medium, high, xhigh or max: how hard the model works, and what it costs
+# max_turns = 16                # how many rounds of tool calls before it gives up
+# base_url = "https://api.anthropic.com"
+```
+
+```
+signal-workbench ask workbench.toml "Which rule costs the most, and is that real or noise?"
+signal-workbench ask workbench.toml "Try a wider spread limit and propose it if it holds up." --propose
+```
+
+**The key.** It is read from the environment variable when the command runs, sent as a request header, and that is
+all. It is never read from the configuration, never written to a file, never printed, and never put in an error
+message. A configuration that holds anything named like a key (`key`, `api_key`, `token`) is refused with a note to
+replace that key. Set the variable in the shell that runs the command:
+
+```
+$env:ANTHROPIC_API_KEY = "..."        # PowerShell
+export ANTHROPIC_API_KEY=...          # sh
+```
+
+**What the model can do.** Exactly what a connected session can: the same tools, run in the same process. By default
+it can only look. With `--propose` it can also record proposals, which still wait for a person's
+`proposals approve`. It has no tool to approve, to change the configuration, or to reach a trading system.
+
+**What leaves your computer.** Your question, and whatever the model reads through the tools to answer it: signals,
+measures, totals. They go to the address in `base_url` over HTTPS (plain HTTP is accepted only for a server on this
+computer). The command says so each time it runs, and lists each tool call as it happens. A connected chat session
+sends the same kind of data to the same kind of place; here it is your key that pays for it.
+
+**How it is built.** The request is the Messages API over HTTPS with the Python standard library, because this
+project has no dependencies; there is no SDK to install. Only the Anthropic API is built in. Should the model decline
+a request on safety grounds, the API is asked to try its default fallback model itself (`fallbacks = false` switches
+that off). This mode has been tested against a scripted stand-in for the API, not yet against the real one.
 
 ## Status
 

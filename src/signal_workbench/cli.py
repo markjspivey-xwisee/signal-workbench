@@ -5,9 +5,10 @@ import argparse
 import getpass
 import json
 import sys
+import tomllib
 from pathlib import Path
 
-from . import __version__, agent, config as config_mod, dataset, graph, proposals, sample
+from . import __version__, agent, config as config_mod, dataset, graph, llm, proposals, sample
 from .config import ConfigError
 from .sources import DataError
 
@@ -40,6 +41,11 @@ def main(argv=None):
     p = sub.add_parser("connect", help="print what to paste into Claude Desktop or Claude Code so it starts the server itself")
     p.add_argument("config")
     p.add_argument("--read-only", action="store_true")
+    p = sub.add_parser("ask", help="optional: put one question to a model with your own API key (off until [agents.api] enabled = true). "
+                                   "The usual way, a connected chat session, needs no key: see 'connect'")
+    p.add_argument("config")
+    p.add_argument("question")
+    p.add_argument("--propose", action="store_true", help="also let the model record proposals; a person still approves or rejects each one")
     p = sub.add_parser("proposals", help="list what agents proposed, look at one, and approve or reject it")
     p.add_argument("config")
     p.add_argument("action", nargs="?", default="list", choices=("list", "show", "approve", "reject", "forward"),
@@ -67,6 +73,16 @@ def main(argv=None):
         cfg = config_mod.load(args.config)
         if args.command == "connect":
             print(agent.connect_text(args.config, args.read_only))
+            return 0
+        if args.command == "ask":
+            api = llm.settings(tomllib.loads(Path(args.config).read_text(encoding="utf-8")))
+            key = llm.key_from_environment(api)                  # from the environment variable only; never stored, never printed
+            wb = agent.Workbench(args.config, read_only=not args.propose)
+            tools = [t for t in agent.TOOLS if args.propose or t["name"] != "propose"]
+            say(f"asking {api.model} at {api.base_url} with the key in ${api.key_env}. Your question is sent there, and so is whatever the model reads "
+                "through the tools (signals, totals). It can " + ("propose; it cannot approve." if args.propose else "only look."))
+            text = agent.INSTRUCTIONS if args.propose else agent.INSTRUCTIONS.split(" To suggest a change")[0] + " You cannot propose a change in this run."
+            print(llm.ask(wb, api, args.question, key, tools, text, post=llm.http_post, note=lambda line: say("  tool: " + line)))
             return 0
         if args.command == "serve":
             if args.http is None:

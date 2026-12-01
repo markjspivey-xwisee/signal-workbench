@@ -1,8 +1,10 @@
 """Run with:  python -m unittest discover -s tests   (from the project folder, with src on PYTHONPATH or the package installed)"""
 import collections
+import contextlib
 import datetime as dt
 import json
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from signal_workbench import account, agent, cli, config, dataset, gaps, graph, proposals, sample, stats, trials, whatif
+from signal_workbench import account, agent, cli, config, dataset, gaps, graph, llm, proposals, sample, stats, trials, whatif
 from signal_workbench import model
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
@@ -1082,6 +1084,157 @@ class BarCache(unittest.TestCase):
             bars.write_text("\n".join(l for l in lines if not l.startswith(sym + ",")) + "\n", encoding="utf-8")
             changed = dataset.collect(cfg)
             self.assertTrue(all("gx" not in r for r in changed["rows"] if r["d"] == "2030-01-07" and r["sym"] == sym))
+
+
+class ApiKeyMode(unittest.TestCase):
+    """The optional way to ask a model: a key of the user's own, from an environment variable only. No test here
+    touches the network: the transport is a stand-in that plays a scripted model."""
+    KEY = "sk-test-not-a-real-key-000000"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = sample.write(Path(self.tmp.name) / "p", seed=5, sessions=3)
+        self.toml = self.folder / "workbench.toml"
+        self.sent = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        os.environ.pop("SW_TEST_KEY", None)
+
+    def enable(self, extra=""):
+        self.toml.write_text(self.toml.read_text(encoding="utf-8") + '\n[agents.api]\nenabled = true\nkey_env = "SW_TEST_KEY"\n' + extra, encoding="utf-8")
+        return tomllib.loads(self.toml.read_text(encoding="utf-8"))
+
+    def model(self, *turns):
+        """A transport that answers with `turns` in order and remembers what it was sent."""
+        replies = iter(turns)
+
+        def post(url, headers, body, **_):
+            self.sent.append((url, dict(headers), json.loads(json.dumps(body))))
+            return next(replies)
+        return post
+
+    @staticmethod
+    def use(ident, name, **arguments):
+        return {"type": "tool_use", "id": ident, "name": name, "input": arguments}
+
+    def test_it_is_off_until_switched_on_and_takes_no_key_from_the_file(self):
+        raw = tomllib.loads(self.toml.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(config.ConfigError, "switched off"):
+            llm.settings(raw)
+        self.assertEqual(cli.main(["ask", str(self.toml), "anything"]), 2)
+        for line in ('api_key = "sk-something"', 'token = "x"', 'key = "y"'):
+            with self.assertRaisesRegex(config.ConfigError, "never put a key in the configuration"):
+                llm.settings({"agents": {"api": {"enabled": True, **tomllib.loads(line)}}})
+        for bad, text in (({"key_env": "sk-ant-abc-123"}, "NAME of an environment variable"), ({"base_url": "http://example.com"}, "https://"), ({"effort": "extreme"}, "effort"),
+                          ({"max_turns": 0}, "max_turns"), ({"provider": "other"}, "provider"), ({"colour": "red"}, "unknown key")):
+            with self.assertRaisesRegex(config.ConfigError, text):
+                llm.settings({"agents": {"api": {"enabled": True, **bad}}})
+        api = llm.settings(self.enable())
+        self.assertEqual((api.key_env, api.model, api.base_url, api.fallbacks), ("SW_TEST_KEY", "claude-opus-5-5", "https://api.anthropic.com", True))
+        with self.assertRaisesRegex(config.ConfigError, "SW_TEST_KEY is not set"):
+            llm.key_from_environment(api, {})
+        self.assertEqual(llm.key_from_environment(api, {"SW_TEST_KEY": " " + self.KEY + " "}), self.KEY)
+        self.assertEqual(llm.settings({"agents": {"api": {"enabled": True, "base_url": "http://127.0.0.1:9000"}}}).base_url, "http://127.0.0.1:9000")
+        self.assertEqual(cli.main(["ask", str(self.toml), "anything"]), 2, "no key in the environment: nothing is sent")
+
+    def test_a_question_answered_through_the_tools(self):
+        api = llm.settings(self.enable())
+        wb = agent.Workbench(self.toml, read_only=True)
+        tools = [t for t in agent.TOOLS if t["name"] != "propose"]
+        post = self.model(
+            {"stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "", "signature": "abc"}, {"type": "text", "text": "Looking."}, self.use("t1", "summary"),
+                                                    self.use("t2", "what_if", strategy="Gap fade", values={"spread": 2.5}), self.use("t3", "what_if", strategy="Nope"),
+                                                    self.use("t4", "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="x")]},
+            {"stop_reason": "end_turn", "content": [{"type": "text", "text": "A wider spread limit takes more signals; the verdict is insufficient data."}]})
+        seen = []
+        answer = llm.ask(wb, api, "What does a wider spread limit do?", self.KEY, tools, "INSTRUCTIONS.", post=post, note=seen.append)
+        self.assertIn("insufficient data", answer)
+        (url, headers, first), (_, _, second) = self.sent
+        self.assertEqual((url, headers["x-api-key"], headers["anthropic-version"], headers["anthropic-beta"]),
+                         ("https://api.anthropic.com/v1/messages", self.KEY, "2026-10-21", "server-side-fallback-2026-07-01"))
+        self.assertEqual((first["model"], first["fallbacks"], first["output_config"], first["messages"]),
+                         ("claude-opus-5-5", "default", {"effort": "high"}, [{"role": "user", "content": "What does a wider spread limit do?"}]))
+        self.assertTrue("thinking" not in first and "tool_choice" not in first and "temperature" not in first, "nothing this model rejects")
+        self.assertEqual([t["name"] for t in first["tools"]], [t["name"] for t in tools])
+        self.assertTrue(all(set(t) == {"name", "description", "input_schema"} for t in first["tools"]) and first["system"].startswith("INSTRUCTIONS."))
+        self.assertEqual(second["messages"][1]["content"][0], {"type": "thinking", "thinking": "", "signature": "abc"}, "the reply goes back unchanged")
+        results = second["messages"][2]["content"]
+        self.assertEqual(([r["tool_use_id"] for r in results], [r.get("is_error", False) for r in results]), (["t1", "t2", "t3", "t4"], [False, False, True, True]),
+                         "every result in one message; an error is told to the model")
+        self.assertEqual(json.loads(results[1]["content"])["strategy"], "Gap fade")
+        self.assertIn("no tool 'propose'", results[3]["content"] + " ")
+        self.assertEqual(len(seen), 4)
+        self.assertFalse((self.folder / "proposals").exists(), "looking writes nothing")
+        self.assertNotIn(self.KEY, json.dumps([first, second, answer, seen]), "the key is in the header and nowhere else")
+
+    def test_refusals_cut_offs_and_runaway_loops(self):
+        api = llm.settings(self.enable('model = "some-other-model"\nmax_turns = 2\n'))
+        wb = agent.Workbench(self.toml, read_only=True)
+        with self.assertRaisesRegex(config.ConfigError, "declined to answer: not allowed"):
+            llm.ask(wb, api, "q", self.KEY, [], "", post=self.model({"stop_reason": "refusal", "content": [], "stop_details": {"type": "refusal", "explanation": "not allowed"}}))
+        self.assertTrue("fallbacks" not in self.sent[0][2] and "anthropic-beta" not in self.sent[0][1], "only for the models that take it")
+        cut = llm.ask(wb, api, "q", self.KEY, [], "", post=self.model({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "Half an"}]}))
+        self.assertIn("cut off", cut)
+        loop = {"stop_reason": "tool_use", "content": [self.use("t", "summary")]}
+        with self.assertRaisesRegex(config.ConfigError, "after 2 turns"):
+            llm.ask(wb, api, "q", self.KEY, agent.TOOLS, "", post=self.model(loop, loop, loop))
+        with self.assertRaisesRegex(config.ConfigError, "needs a question"):
+            llm.ask(wb, api, "  ", self.KEY, [], "", post=self.model())
+
+    def test_the_command_and_its_errors(self):
+        self.enable()
+        os.environ["SW_TEST_KEY"] = self.KEY
+        real, out, err = llm.http_post, io.StringIO(), io.StringIO()
+        llm.http_post = self.model({"stop_reason": "tool_use", "content": [self.use("t1", "propose", strategy="Gap fade", changes={"spread": 2.5}, reason="more pass")]},
+                                   {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Proposed."}]})
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["ask", str(self.toml), "Propose a wider spread.", "--propose"]), 0)
+        finally:
+            llm.http_post = real
+        self.assertEqual(out.getvalue().strip(), "Proposed.")
+        self.assertTrue("$SW_TEST_KEY" in err.getvalue() and "cannot approve" in err.getvalue() and self.KEY not in out.getvalue() + err.getvalue())
+        self.assertIn("propose", [t["name"] for t in self.sent[0][2]["tools"]])
+        (doc,) = proposals.read_all(config.load(self.toml))
+        self.assertEqual((doc["status"], doc["by"]), ("proposed", "ask (API key mode)"), "a proposal still waits for a person")
+        self.assertNotIn(self.KEY, "".join(p.read_text(encoding="utf-8") for p in self.folder.rglob("*") if p.is_file() and p.suffix in (".json", ".toml", ".csv")))
+
+    def test_http_errors_are_worded_without_the_key(self):
+        class Handler(agent.BaseHTTPRequestHandler):
+            calls = []
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                Handler.calls.append(self.headers.get("x-api-key"))
+                status, body = (529, {"error": {"message": "overloaded"}}) if len(Handler.calls) == 1 else (200, {"stop_reason": "end_turn", "content": []}) \
+                    if len(Handler.calls) == 2 else (401, {"error": {"message": "invalid x-api-key"}}) if len(Handler.calls) == 3 else (400, {"error": {"message": "bad request body"}})
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = agent.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url, headers = f"http://127.0.0.1:{server.server_address[1]}/v1/messages", {"Content-Type": "application/json", "x-api-key": self.KEY}
+            self.assertEqual(llm.http_post(url, headers, {}, sleep=lambda s: None)["stop_reason"], "end_turn", "an overloaded server is tried again")
+            self.assertEqual(Handler.calls, [self.KEY, self.KEY])
+            for text in ("refused the key", "answered 400: bad request body"):
+                with self.assertRaises(config.ConfigError) as caught:
+                    llm.http_post(url, headers, {}, sleep=lambda s: None)
+                self.assertTrue(text in str(caught.exception) and self.KEY not in str(caught.exception))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+        with self.assertRaisesRegex(config.ConfigError, "could not reach"):
+            llm.http_post(f"http://127.0.0.1:{server.server_address[1]}/v1/messages", {}, {}, timeout=2, retries=0)
 
 
 class AgentServer(unittest.TestCase):
