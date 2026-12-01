@@ -3,6 +3,9 @@
 See every signal your trading system produced, the one rule that stopped it (or that it was taken), and what each
 rule cost you.
 
+**[Live demo (synthetic sample)](https://markjspivey-xwisee.github.io/signal-workbench/)**: the page below, built from
+the bundled made-up data, to click through in a browser.
+
 ![The workbench page on the synthetic sample: totals, what-if sliders, the funnel of stopping rules and the running result](docs/images/overview.png)
 
 *Every picture on this page is the bundled synthetic sample: seeded random walks with made-up tickers and strategies.*
