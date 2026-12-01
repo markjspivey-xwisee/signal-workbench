@@ -16,6 +16,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+from . import trials
 from .config import Config, ConfigError, apply_entries
 from .whatif import evaluate, exit_index
 
@@ -86,7 +87,7 @@ def public(doc):
                                     "person deciding, at the command line, not to the proposer"))
 
 
-def submit(config: Config, data, strategy, changes=None, exit=None, reason="", by="unknown", full=None):
+def submit(config: Config, data, strategy, changes=None, exit=None, reason="", by="unknown", full=None, memory=None):
     """Record a proposal to change thresholds and/or the exit of one strategy. Returns the stored document, with the
     evidence this tool computed for it. With a hold-back configured, `full` (data collected with reveal=True) lets the
     change be scored once on the held-back sessions; `data` itself is used when it was collected that way."""
@@ -98,6 +99,7 @@ def submit(config: Config, data, strategy, changes=None, exit=None, reason="", b
         raise ConfigError(f"{MAX_OPEN} proposals are already waiting for a decision; none can be added until some are decided")
     evidence = evaluate(config, data, strategy, changes, exit)                 # also validates names, ranges and the exit
     st = config.strategy(strategy)
+    tried = trials.add(config, st, [(evidence["values"], evidence["exit_index"])], memory)   # the proposed setting is itself one tried
     changes = {k: v for k, v in evidence["values"].items() if v != next(c.value for r in st.rules for c in r.conditions if c.id == k)}
     new_exit = evidence["exit"] if exit and exit_index(st, exit) != st.live_index else None
     if not changes and new_exit is None:
@@ -106,7 +108,8 @@ def submit(config: Config, data, strategy, changes=None, exit=None, reason="", b
     body = dict(strategy=st.name, changes=changes, exit=new_exit, reason=reason.strip()[:MAX_REASON], by=str(by)[:200])
     ident = "p-" + created[:10].replace("-", "") + "-" + hashlib.sha256(json.dumps([body, created], sort_keys=True).encode()).hexdigest()[:8]
     doc = {"@type": "Proposal", "id": ident, "status": "proposed", "created": created, **body,
-           "configured": {c.id: c.value for r in st.rules for c in r.conditions if c.id in changes}, "evidence": evidence}
+           "configured": {c.id: c.value for r in st.rules for c in r.conditions if c.id in changes}, "evidence": evidence,
+           "trials": trials.note(evidence["real_or_noise"], tried, trials.count(config, st, memory)[1])}
     full = full if full is not None else (data if data["meta"].get("revealed", True) else None)
     if full is not None and full["meta"].get("held_back"):
         doc["held_back"] = held_back_score(config, full, strategy, changes, exit)
@@ -182,5 +185,5 @@ def summary(doc, private=False):
                 exit=doc.get("exit"), reason=doc.get("reason"), after_tax_as_logged=a, after_tax_proposed=p,
                 sessions_scored=e.get("sessions_scored"), sessions_better=e.get("sessions_better"), sessions_worse=e.get("sessions_worse"),
                 **({"real_or_noise": {k: e["real_or_noise"].get(k) for k in ("verdict", "sentence")}} if e.get("real_or_noise") else {}),
-                **({"warnings": e["warnings"]} if e.get("warnings") else {}),
+                **({"warnings": e["warnings"]} if e.get("warnings") else {}), **({"trials": doc["trials"]} if doc.get("trials") else {}),
                 **({"held_back": doc["held_back"] if private else public(doc)["held_back"]} if doc.get("held_back") else {}))

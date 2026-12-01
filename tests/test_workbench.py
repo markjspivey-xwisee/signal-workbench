@@ -10,13 +10,14 @@ import io
 import os
 import random
 import shutil
+import statistics
 import subprocess
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from signal_workbench import account, agent, cli, config, dataset, graph, proposals, sample, stats, whatif
+from signal_workbench import account, agent, cli, config, dataset, graph, proposals, sample, stats, trials, whatif
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
 
@@ -106,8 +107,24 @@ class RealOrNoise(unittest.TestCase):
         v = stats.numbers([(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, -100.0, 0.0)] * 5, 0.3)
         self.assertEqual(v["difference"], 0.0)
 
+    def test_the_luck_of_choosing(self):
+        for p in (0.001, 0.02, 0.3, 0.5, 0.9, 0.975, 0.9999):
+            self.assertAlmostEqual(stats.inv_normal(p), statistics.NormalDist().inv_cdf(p), places=7)
+        self.assertEqual((stats.expected_max(0), stats.expected_max(1)), (0.0, 0.0))
+        rnd = random.Random(4)                                    # against a simulation: the best of n draws, on average
+        for n in (2, 10, 100):
+            seen = statistics.fmean(max(rnd.gauss(0, 1) for _ in range(n)) for _ in range(4000))
+            self.assertAlmostEqual(stats.expected_max(n), seen, delta=0.05)
+        self.assertEqual(stats.deflate(500.0, 100.0, 1), dict(tried=1, difference_after_tax=500.0, luck_allowance=0.0, deflated_difference=500.0))
+        d = stats.deflate(500.0, 100.0, 50)
+        self.assertTrue(200 < d["luck_allowance"] < 240 and d["deflated_difference"] == round(500.0 - d["luck_allowance"], 2))
+        self.assertEqual(stats.deflate(500.0, None, 50)["luck_allowance"], 0.0)
+
     @needs_node
     def test_the_page_computes_the_same_numbers(self):
+        for got, want in zip(run_js("[0.001, 0.3, 0.9999].map(invNormal).concat([1, 2, 10, 500].map(expectedMax))", None),
+                             [stats.inv_normal(p) for p in (0.001, 0.3, 0.9999)] + [stats.expected_max(n) for n in (1, 2, 10, 500)]):
+            self.assertAlmostEqual(got, want, places=12)
         draw = stats.rng(20300107)
         self.assertEqual(run_js("(() => { const r = rng(INPUT); return [r(), r(), r(), r(), r()]; })()", 20300107), [draw() for _ in range(5)])
         rnd = random.Random(3)
@@ -464,6 +481,8 @@ class WhatIf(unittest.TestCase):
             was, now = [r for r in rows if r["o"] == "taken"], [r for r in rows if whatif.outcome(st, r, values) == "taken"]
             pairs = whatif.paired(self.cfg, st, was, now, whatif.exit_index(st, exit), sorted({r["d"] for r in rows}))
             self.assertEqual(got["v"], stats.numbers(pairs, self.cfg.tax_rate), name)
+        self.assertEqual(run_page(page, "state.tried.size", view), 1)
+        self.assertEqual(run_page(page, "state.tried.size"), 0, "the configured setting is not counted")
 
     def test_marks_and_stopped_without_a_figure(self):
         st = self.cfg.strategy("Gap fade")
@@ -564,6 +583,27 @@ class WhatIf(unittest.TestCase):
         self.assertEqual(second["since"]["sessions"], 0)
         self.assertAlmostEqual(second["seen"]["difference"], two["evidence"]["proposed"]["after_tax"] - two["evidence"]["as_logged"]["after_tax"], places=2)
         self.assertEqual(cli.main(["proposals", toml, "forward"]), 0)
+
+    def test_trials_are_counted_once_each(self):
+        st = self.cfg.strategy("Gap fade")
+        self.assertIsNone(trials.key(st, {"spread": 1.0}, st.live_index), "the configured setting is not a trial")
+        self.assertEqual(trials.key(st, {"spread": 2.0, "fee_cap": 1.5}, st.live_index), trials.key(st, {"spread": 2.0}, st.live_index))
+        self.assertNotEqual(trials.key(st, {"spread": 2.0}, st.live_index), trials.key(st, {"spread": 2.0}, st.live_index + 1))
+        memory = {}
+        self.assertEqual(trials.add(self.cfg, st, [({"spread": 2.0}, st.live_index), ({"spread": 2.0}, st.live_index), ({}, st.live_index)], memory), 1)
+        self.assertEqual(trials.add(self.cfg, st, [({"spread": 3.0}, st.live_index)], memory), 2)
+        self.assertEqual(trials.count(self.cfg, st, memory)[0], 2)
+        self.assertFalse((self.folder / "proposals").exists(), "counting in memory writes nothing")
+        self.assertEqual(trials.add(self.cfg, st, [({"spread": 2.0}, st.live_index)]), 1)
+        self.assertEqual(trials.count(self.cfg, st)[0], 1)
+        self.assertEqual(trials.count(self.cfg, self.cfg.strategy("Breakout")), (0, None))
+        doc = proposals.submit(self.cfg, self.data, "Gap fade", {"spread": 3.0}, reason="wider")
+        self.assertEqual((doc["trials"]["tried"], trials.count(self.cfg, st)[0]), (2, 2))
+        self.assertEqual(doc["trials"]["difference_after_tax"], doc["evidence"]["real_or_noise"]["difference_after_tax"])
+        self.assertIn("settings have been tried", proposals.summary(doc)["trials"]["reading"])
+        self.assertEqual(doc["status"], "proposed", "the count is information: it never refuses a proposal")
+        (self.folder / "proposals" / "trials.json").write_text("{broken", encoding="utf-8")
+        self.assertEqual(trials.count(self.cfg, st)[0], 0, "a damaged count file is read past")
 
     def test_the_account_block_of_a_what_if(self):
         self.assertEqual((self.cfg.account.daily_loss, self.cfg.account.max_positions, self.cfg.account.max_gross), (150.0, 4, None))
@@ -831,6 +871,9 @@ class AgentServer(unittest.TestCase):
         self.assertTrue("by_session" not in text(5) and "after_tax_rule" in text(5) and len(text(16)["by_session"]) == 3)
         self.assertNotIn("\n", by_id[5]["result"]["content"][0]["text"], "tool results are compact")
         self.assertEqual(text(5)["real_or_noise"]["sessions"], 3)
+        self.assertEqual((text(5)["trials"]["tried"], text(16)["trials"]["tried"]), (1, 1), "the configured setting is not a trial")
+        self.assertEqual(text(17)["settings_tried"]["for_this_strategy"], text(17)["settings_tried"]["this_call"] - 6 + 1 - 1, "each sweep includes the configured value; 2.5 was new")
+        self.assertEqual(text(7)["recorded"]["trials"]["tried"], 1, "proposing the setting just scored is not a second trial")
         ranked = text(17)["ranking"]
         self.assertTrue(len(ranked) == 6 and all("points" not in e and e["verdict"] for e in ranked) and ranked[0]["moves"] >= ranked[-1]["moves"])
         for i, part in ((13, "outcomes are:"), (14, "no session"), (15, "null means none")):
@@ -872,7 +915,8 @@ class AgentServer(unittest.TestCase):
         self.assertEqual(json.loads(r[5]["result"]["content"][0]["text"])["approved"], [])
         self.assertEqual(r[3]["error"]["code"], -32602)
         self.assertFalse(r[4]["result"]["isError"])
-        self.assertFalse((self.folder / "proposals").exists())
+        self.assertEqual(json.loads(r[4]["result"]["content"][0]["text"])["trials"]["tried"], 1)
+        self.assertFalse((self.folder / "proposals").exists(), "a read-only server writes nothing, the count of settings tried included")
 
     def test_connect_text_and_a_new_key(self):
         text = agent.connect_text(self.toml, read_only=True)

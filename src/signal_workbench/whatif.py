@@ -184,10 +184,13 @@ def sensitivity(config: Config, data, strategy, values=None, exit=None, first=No
         gross, fees, modelled = sums(config, st, now, ix)
         return now, stats.after_tax(gross, fees, config.tax_rate), modelled
 
+    settings = []                                             # every setting scored: what the agent server counts as tried
+
     def entry(setting, kind, label, unit, configured, current, tried):
         """`tried`: [(value as shown, vals, exit index)]."""
         points, best = [], None
         for shown, vals, ix in tried:
+            settings.append((vals, ix))
             now, after, modelled = score(vals, ix)
             points.append(dict(value=shown, after_tax=round(after, 2), taken=len(now), modelled=modelled))
             if modelled and (best is None or after > best[1]):
@@ -218,7 +221,7 @@ def sensitivity(config: Config, data, strategy, values=None, exit=None, first=No
             ranking.append(entry(name, "exit", label, "clock" if n == 2 else "%", show(live), show(grid[parts[n]]), tried))
     ranking.sort(key=lambda e: -e["moves"])
     return dict(strategy=st.name, sessions_scored=len(days), first=days[0] if days else None, last=days[-1] if days else None,
-                as_logged_after_tax=round(stats.after_tax(logged[0], logged[1], config.tax_rate), 2), ranking=ranking,
+                as_logged_after_tax=round(stats.after_tax(logged[0], logged[1], config.tax_rate), 2), ranking=ranking, settings=settings,
                 reading="`moves` is how far the after-tax total travels as that one setting is swept over its range, every other setting held. `best` is the "
                         "value with the highest total, and `verdict` is the real-or-noise verdict of that value against the log. A best value was picked after "
                         "the fact: with several settings tried, some look good by luck. A model on minute bars, not an account.")
@@ -261,7 +264,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
     if config.account is not None:
         from . import account                                 # here, not at the top: account.py reads this module
         extra["account"] = account.report(config, data, st, now, index, first, last, held_back)
-    return dict(strategy=st.name, values=values, exit=dict(stop_pct=st.stops[index // (len(st.targets) * len(st.times))],
+    return dict(strategy=st.name, values=values, exit_index=index, exit=dict(stop_pct=st.stops[index // (len(st.targets) * len(st.times))],
                                                            target_pct=st.targets[index // len(st.times) % len(st.targets)], time=clock(st.times[index % len(st.times)])),
                 sessions_scored=len(sessions), first=sessions[0]["session"] if sessions else None, last=sessions[-1]["session"] if sessions else None,
                 as_logged=total(config, st, was), proposed=total(config, st, now, index),

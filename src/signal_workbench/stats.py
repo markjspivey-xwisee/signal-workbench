@@ -117,6 +117,39 @@ def numbers(sessions, tax_rate, resamples=RESAMPLES, seed=SEED):
     return out
 
 
+def inv_normal(p):
+    """The standard normal value below which a share `p` of draws fall (Acklam's rational approximation, good to about
+    nine digits). Written out rather than taken from the statistics module so the page can use the very same steps."""
+    a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+    b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01)
+    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00)
+    if not 0 < p < 1:
+        raise ValueError("p must lie strictly between 0 and 1")
+    if p < 0.02425 or p > 1 - 0.02425:
+        q = math.sqrt(-2 * math.log(p if p < 0.5 else 1 - p))
+        x = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+        return x if p < 0.5 else -x
+    q = p - 0.5
+    r = q * q
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+
+
+def expected_max(trials):
+    """The largest of `trials` independent standard normal draws, on average: what the best of that many settings
+    shows when none of them does anything. 0 for one trial. Blom's approximation, within about 0.03 of the truth."""
+    if trials < 2:
+        return 0.0
+    return inv_normal((trials - 0.375) / (trials + 0.25))
+
+
+def deflate(difference, standard_error, trials):
+    """A difference with the luck of choosing taken off: `trials` settings were tried and this is the one put forward.
+    `luck_allowance` is what the best of that many would show by luck alone; `deflated_difference` is what is left."""
+    luck = expected_max(trials) * standard_error if standard_error else 0.0
+    return dict(tried=trials, difference_after_tax=round(difference, 2), luck_allowance=round(luck, 2), deflated_difference=round(difference - luck, 2))
+
+
 def sentence(v):
     """The verdict in plain words. `v` is what numbers() returned."""
     usd = lambda x: f"{x:+,.2f}"
@@ -143,6 +176,6 @@ def verdict(sessions, tax_rate, resamples=RESAMPLES, seed=SEED):
     out = dict(verdict=v["verdict"], sentence=sentence(v), difference_after_tax=round(v["difference"], 2),
                interval_95=None if v["low"] is None else [round(v["low"], 2), round(v["high"], 2)], sessions=v["sessions"],
                sessions_changed=v["sessions_changed"], effective_breadth=round(v["effective_breadth"], 1),
-               top_session_share=round(v["top_session_share"], 2),
+               top_session_share=round(v["top_session_share"], 2), standard_error=None if v["spread"] is None else round(v["spread"], 2),
                method=f"paired block bootstrap over sessions: {v['resamples']} resamplings in runs of {v['block']}")
     return out, v

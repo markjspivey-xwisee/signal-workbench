@@ -22,7 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, account, config as config_mod, dataset, graph, proposals, whatif
+from . import __version__, account, config as config_mod, dataset, graph, proposals, trials, whatif
 from .config import ConfigError
 from .sources import DataError
 
@@ -104,6 +104,7 @@ class Workbench:
         self.read_only = read_only                           # no `propose` tool: a session can look, and nothing else
         self.lock = threading.Lock()
         self.stamp = self.config = self.data = self.full = None   # `full` holds the held-back sessions: no tool returns it
+        self.tried = {} if read_only else None               # a read-only server writes nothing: it counts trials in memory
 
     def _files(self):
         files = [self.path]
@@ -216,11 +217,18 @@ class Workbench:
             return self.signals(**{k: args[k] for k in ("strategy", "session", "outcome", "symbol", "limit", "offset") if args.get(k) is not None})
         if name == "what_if":
             cfg, data = self.fresh()
-            return whatif.evaluate(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"),
-                                   by_session=bool(args.get("by_session")))
+            out = whatif.evaluate(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"),
+                                  by_session=bool(args.get("by_session")))
+            st = cfg.strategy(out["strategy"])
+            tried = trials.add(cfg, st, [(out["values"], out["exit_index"])], self.tried)
+            out["trials"] = trials.note(out["real_or_noise"], tried, trials.count(cfg, st, self.tried)[1])
+            return out
         if name == "sensitivity":
             cfg, data = self.fresh()
             out = whatif.sensitivity(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"))
+            st = cfg.strategy(out["strategy"])
+            out["settings_tried"] = dict(this_call=len(out["settings"]), for_this_strategy=trials.add(cfg, st, out.pop("settings"), self.tried),
+                                         note="Every value a sweep tries counts as a setting tried. The count goes with any proposal, as information.")
             if not args.get("points"):
                 for e in out["ranking"]:
                     del e["points"]
@@ -230,7 +238,7 @@ class Workbench:
         if name == "propose":
             cfg, data = self.fresh()
             doc = proposals.submit(cfg, data, args.get("strategy"), args.get("changes"), args.get("exit"), args.get("reason", ""), args.get("by") or client,
-                                   full=self.full)
+                                   full=self.full, memory=self.tried)
             return dict(recorded=proposals.summary(doc), next="Nothing has changed. A person decides with: signal-workbench proposals approve|reject " + doc["id"])
         if name == "proposals":
             cfg, _ = self.fresh()

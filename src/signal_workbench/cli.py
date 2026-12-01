@@ -94,6 +94,8 @@ def main(argv=None):
                         print(f"    real or noise: {s['real_or_noise']['sentence']}")
                     for w in s.get("warnings", ()):
                         print(f"    warning: {w}")
+                    if s.get("trials"):
+                        print(f"    settings tried: {s['trials']['reading']}")
                     h = s.get("held_back")
                     if h:
                         print(f"    held-back sessions ({h['sessions']}, {h['first']} to {h['last']}): after-tax {h['as_logged_after_tax']} -> {h['with_change_after_tax']}, "

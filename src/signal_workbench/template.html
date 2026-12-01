@@ -135,7 +135,7 @@ const amount = (v, unit) => unit === "clock" ? (v == null ? "" : clock(Math.roun
 const clock =m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
 const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5, HELD = M.held_back || [];
 for (const st of S) st.conds = st.rules.flatMap(r => r.conds);
-const state = {s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
+const state = {tried: new Set(), sliding: false, s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
 let timer = null;
 
 function label(st, key) {
@@ -230,6 +230,22 @@ function verdictNumbers(sessions, rate, resamples = 2000, seed = 20300107) {
   out.verdict = changed < 5 || out.effective_breadth < 5 ? "insufficient_data" : out.low > 0 ? "better" : out.high < 0 ? "worse" : "noise";
   return out;
 }
+// The standard normal value below which a share p of draws fall (Acklam), and the largest of n such draws on average:
+// what the best of n settings shows when none of them does anything.
+function invNormal(p) {
+  const a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
+  const b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
+  const c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
+  const d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+  if (p < 0.02425 || p > 1 - 0.02425) {
+    const q = Math.sqrt(-2 * Math.log(p < 0.5 ? p : 1 - p));
+    const x = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+    return p < 0.5 ? x : -x;
+  }
+  const q = p - 0.5, r = q * q;
+  return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+const expectedMax = n => n < 2 ? 0 : invNormal((n - 0.375) / (n + 0.25));
 // The values a setting is tried at: `points` spread evenly over its range, on its step, and the value it has now.
 function sweep(lo, hi, step, current, points = 9) {
   const set = new Set([current]);
@@ -287,8 +303,15 @@ function drawControls() {
   $("exitcard").hidden = st.stops.length * st.targets.length < 2;
 }
 
+// The settings looked at since the page was opened: each one where the sliders came to rest. Try enough and one looks
+// good by luck, so the verdict box says how many, and what the best of that many shows when nothing is there.
+function settingKey(st) {
+  const vals = st.conds.filter(c => state.vals[c.id] !== c.value).map(c => c.id + "=" + state.vals[c.id]);
+  return vals.length || state.exit !== st.live ? [state.s, state.exit, ...vals].join("|") : null;
+}
 function draw() {
   const st = S[state.s], rows = inRange();
+  if (!state.sliding && settingKey(st)) state.tried.add(settingKey(st));
   for (const c of st.conds) { const el = $("v_" + c.id); if (el) el.textContent = amount(state.vals[c.id], c.unit); }
   for (const r of rows) r._w = whatIf(st, r, state.vals);
   const logged = rows.filter(r => r.o === "taken"), wtaken = rows.filter(r => r._w === "taken");
@@ -323,7 +346,9 @@ function draw() {
   $("verdict").hidden = v.verdict === "no_change";
   if (v.verdict !== "no_change") { const [head, body] = verdictText(v);
     $("verdict").className = "verdict " + v.verdict;
-    $("verdict").innerHTML = `<b>Real or noise? ${esc(head)}</b><p>${esc(body)}</p><p class="dim">The what-if against the configured setting, one session at a time: ${v.resamples} resamplings of the sessions in runs of ${v.block}. A model on minute bars, not an account.</p>`; }
+    const n = state.tried.size, luck = v.spread ? expectedMax(n) * v.spread : 0;
+    const tried = n < 2 ? "" : `<p class="dim">You have looked at ${n} settings since this page was opened. The best of ${n} settings that change nothing would still show about ${esc(money(luck))} by luck; allowing for that leaves ${esc(money(v.difference - luck))} of the ${esc(money(v.difference))}. Information, not a rule: the settings are related, so the true allowance is smaller.</p>`;
+    $("verdict").innerHTML = `<b>Real or noise? ${esc(head)}</b><p>${esc(body)}</p>${tried}<p class="dim">The what-if against the configured setting, one session at a time: ${v.resamples} resamplings of the sessions in runs of ${v.block}. A model on minute bars, not an account.</p>`; }
   // signals of this range that today's configured values would decide differently from the log
   const base = Object.fromEntries(st.conds.map(c => [c.id, c.value]));
   let stop = 0, admit = 0;
@@ -645,13 +670,14 @@ document.addEventListener("click", ev => {
 document.addEventListener("keydown", ev => { const d = ev.target.dataset; if (ev.key === "Enter" && d && (d.sort || d.gx != null || d.xa != null || d.sens != null)) ev.target.click(); });
 document.addEventListener("input", ev => {
   const t = ev.target;
-  if (t.dataset.key) { state.vals[t.dataset.key] = +t.value; draw(); }
+  if (t.dataset.key) { state.vals[t.dataset.key] = +t.value; state.sliding = true; draw(); state.sliding = false; }   // counted when the slider is let go
   else if (t.id === "q") { state.q = t.value; draw(); }
   else if (t.id === "replayRange") { state.rslot = +t.value; stopPlay(); drawReplay(S[state.s]); }
 });
 document.addEventListener("change", ev => {
   const t = ev.target, st = S[state.s];
-  if (t.id === "from") { state.from = t.value; if (state.to < state.from) state.to = state.from; drawControls(); draw(); }
+  if (t.dataset.key) draw();
+  else if (t.id === "from") { state.from = t.value; if (state.to < state.from) state.to = state.from; drawControls(); draw(); }
   else if (t.id === "to") { state.to = t.value; if (state.from > state.to) state.from = state.to; drawControls(); draw(); }
   else if (t.id === "fo") { state.fo = t.value; draw(); }
   else if (t.id === "anchor") { state.anchor = t.checked; draw(); }

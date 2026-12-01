@@ -69,6 +69,27 @@ A `what_if` answer, and the evidence of a proposal, carries a `warnings` list wh
 left out because the chosen exit closes before they came, or newly taken signals with no spread or fee figure, charged
 the default. A result with warnings is not yet a finding. `proposals list` prints them under the proposal.
 
+### How many settings were tried
+
+Try enough settings and one of them looks good by luck. The server counts the distinct settings it has scored for
+each strategy: every `what_if`, and every value a `sensitivity` sweep tried. The configured setting is not counted,
+and a setting scored twice counts once. The count is kept in `proposals/trials.json`; a `--read-only` server writes
+nothing and counts only while it runs.
+
+Every `what_if` answer and every proposal carries a `trials` block:
+
+- `tried`: the count for that strategy;
+- `luck_allowance`: what the best of that many settings would show, on average, if none of them did anything. It is
+  the expected largest of `tried` standard normal draws, times the standard error of the difference (from the same
+  resampling as the verdict);
+- `deflated_difference`: the after-tax difference less that allowance.
+
+`proposals list` prints it. It is **information, never a gate**: nothing is refused, delayed or ranked by it. It
+overstates the allowance, because settings tried one after another are related rather than independent, and it
+undercounts the trials, because what-ifs made on the page or in a script are not counted. The page keeps its own
+count of the settings looked at since it was opened and shows the same allowance in the "Real or noise?" box.
+Delete `trials.json` to start the count again.
+
 ### The forward ledger
 
 The only fair test of a change is the sessions that came after it was chosen:
