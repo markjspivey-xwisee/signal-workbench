@@ -184,7 +184,7 @@ read from an environment variable only, never stored and never printed.
 
 ## Documentation
 
-| | |
+| Document | What it covers |
 |---|---|
 | [Data contract](docs/data-contract.md) | the three tables, `workbench.toml`, and exactly how every number is computed |
 | [Describing a strategy](docs/strategies.md) | sides, legs, exit styles, session clocks, formulas |
