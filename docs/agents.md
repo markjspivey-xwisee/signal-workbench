@@ -232,7 +232,7 @@ computer). The command says so each time it runs, and lists each tool call as it
 sends the same kind of data to the same kind of place; here it is your key that pays for it.
 
 **How it is built.** The request is the Messages API over HTTPS with the Python standard library, because this
-project has no dependencies; there is no SDK to install. Only the Anthropic API is built in. Should the model decline
+project brings no libraries of its own; there is no SDK to install. Only the Anthropic API is built in. Should the model decline
 a request on safety grounds, the API is asked to try its default fallback model itself (`fallbacks = false` switches
 that off). This mode has been tested against a scripted stand-in for the API, not yet against the real one.
 

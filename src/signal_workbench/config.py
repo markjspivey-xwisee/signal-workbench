@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import re
 import tomllib
+import zoneinfo
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -237,6 +238,16 @@ class Config:
     def resolve(self, path):
         p = Path(path)
         return p if p.is_absolute() else self.base_dir / p
+
+
+def zone_data_hint():
+    """What to do when this Python knows no time zones at all. Windows keeps no time-zone database of its own, so
+    there Python reads the `tzdata` package; installing signal-workbench brings it, a bare copy of the source does not."""
+    try:
+        known = zoneinfo.available_timezones()
+    except Exception:                                                     # noqa: BLE001
+        known = ()
+    return "" if known else (" This Python has no time-zone data at all, which is usual on Windows: install it with  pip install tzdata")
 
 
 def _number(table, key, where, default=None, optional=False):
@@ -491,7 +502,7 @@ def parse(raw: dict, base_dir=None, approved=True) -> Config:
     try:
         tz = ZoneInfo(str(wb.get("timezone", "UTC")))
     except Exception:                                                     # noqa: BLE001  zoneinfo raises several types
-        raise ConfigError(f"[workbench] timezone {wb.get('timezone')!r} is not a known time zone name") from None
+        raise ConfigError(f"[workbench] timezone {wb.get('timezone')!r} is not a known time zone name." + zone_data_hint()) from None
     notional = _number(wb, "notional", "[workbench]", default=1000.0)
     tax = _number(wb, "tax_rate", "[workbench]", default=0.0)
     if notional <= 0 or not 0 <= tax < 1:

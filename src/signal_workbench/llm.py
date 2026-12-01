@@ -15,7 +15,7 @@ written to a file, never printed and never put in an error message. The model is
 session has, and nothing more: it can read, score what-ifs and (only with --propose) record a proposal that a person
 must still approve at the command line. It cannot approve, change the configuration or reach a trading system.
 
-It talks to the Messages API over plain HTTPS with the standard library, because this project has no dependencies.
+It talks to the Messages API over plain HTTPS with the standard library, because this project brings no libraries of its own.
 """
 from __future__ import annotations
 

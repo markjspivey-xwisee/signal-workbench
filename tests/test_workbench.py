@@ -17,6 +17,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -538,6 +539,64 @@ class Configuration(unittest.TestCase):
         self.assertEqual(plain.session(dt.datetime(2030, 1, 6, 21, 30, tzinfo=dt.timezone.utc)), ("2030-01-06", 1290))
 
 
+class Packaging(unittest.TestCase):
+    ROOT = Path(config.__file__).parent.parent.parent
+
+    def test_a_python_with_no_time_zone_data_is_told_what_to_install(self):
+        # what a Windows machine without the tzdata package does: every zone name is unknown
+        real = config.ZoneInfo, config.zoneinfo.available_timezones
+
+        def missing(name):
+            raise config.zoneinfo.ZoneInfoNotFoundError(name)
+        try:
+            config.ZoneInfo, config.zoneinfo.available_timezones = missing, lambda: set()
+            with self.assertRaisesRegex(config.ConfigError, r"not a known time zone name\. This Python has no time-zone data at all.*pip install tzdata"):
+                config.parse({**BASE, "workbench": {"timezone": "America/New_York"}})
+        finally:
+            config.ZoneInfo, config.zoneinfo.available_timezones = real
+        with self.assertRaises(config.ConfigError) as caught:        # with zone data present, a wrong name is only a wrong name
+            config.parse({**BASE, "workbench": {"timezone": "Mars/Base"}})
+        self.assertNotIn("tzdata", str(caught.exception))
+        self.assertEqual(config.parse({**BASE, "workbench": {"timezone": "America/New_York"}}).timezone.key, "America/New_York")
+
+    def test_what_the_package_declares(self):
+        meta = tomllib.loads((self.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(meta["dependencies"], ['tzdata; sys_platform == "win32"'], "the standard library, and Python's time-zone data where the system has none")
+        self.assertEqual((meta["version"], meta["license"], meta["authors"]), (signal_workbench.__version__, "MIT", [{"name": "Signal Workbench contributors"}]))
+        self.assertEqual(meta["readme"]["file"], "README.pypi.md")
+        self.assertTrue(all(url.startswith("https://") for url in meta["urls"].values()) and {"Homepage", "Repository", "Demo", "Documentation", "Changelog", "Issues"} <= set(meta["urls"]))
+        # nothing in the package imports anything but the standard library and itself
+        allowed = set(sys.stdlib_module_names) | {"signal_workbench"}
+        for file in (self.ROOT / "src" / "signal_workbench").glob("*.py"):
+            for line in file.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"\s*(?:from|import)\s+([A-Za-z_]\w*)", line)
+                if m and not line.lstrip().startswith(("from .", "from . ")):
+                    self.assertIn(m.group(1), allowed, f"{file.name}: {line.strip()}")
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"version-{signal_workbench.__version__}-", readme, "the README's version badge")
+        self.assertNotRegex(readme, r"(?i)zero dependenc|no dependenc|dependencies-none")
+
+    def test_the_description_shown_away_from_the_repository(self):
+        spec = importlib.util.spec_from_file_location("pypi_readme", self.ROOT / "tools" / "pypi_readme.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        shown = (self.ROOT / "README.pypi.md").read_text(encoding="utf-8")
+        self.assertEqual(shown, tool.convert(readme), "README.pypi.md is out of date: run  python tools/pypi_readme.py")
+        targets = re.findall(r'(?:src|href)="([^"]+)"', shown) + re.findall(r"\]\(([^)\s]+)\)", shown)
+        self.assertGreater(len(targets), 25)
+        for target in targets:
+            self.assertRegex(target, r"^(https://|#)", "a path that leads nowhere away from the repository")
+        self.assertNotIn("<picture>", shown)
+        for name in re.findall(r"signal-workbench/images/([\w.-]+)", shown):
+            self.assertTrue((self.ROOT / "docs" / "images" / name).exists(), name)
+        for path in re.findall(r"signal-workbench/blob/main/([\w./-]+)", shown):
+            self.assertTrue((self.ROOT / path).exists(), path)
+        # and on GitHub every relative path of the README itself exists
+        for path in re.findall(r'(?:src|srcset|href)="((?!https?:|#)[^"]+)"', readme) + re.findall(r"\]\(((?!https?:|#)[^)\s]+)\)", readme):
+            self.assertTrue((self.ROOT / path).exists(), path)
+
+
 class Times(unittest.TestCase):
     def test_formats(self):
         want = dt.datetime(2030, 1, 7, 14, 31, tzinfo=dt.timezone.utc)
@@ -705,7 +764,9 @@ class Graph(unittest.TestCase):
         self.assertEqual({t[0] for t in found}, declared)
         self.assertTrue(len(declared) > 50 and all(t[2] for t in found))
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(pages.build(tmp), [".nojekyll", "index.html", "ns/context.jsonld", "ns/index.html", "ns/signal-workbench.ttl"])
+            built = pages.build(tmp)
+            self.assertEqual([f for f in built if not f.startswith("images/")], [".nojekyll", "index.html", "ns/context.jsonld", "ns/index.html", "ns/signal-workbench.ttl"])
+            self.assertEqual({f[7:] for f in built if f.startswith("images/")}, {p.name for p in (root / "docs" / "images").iterdir()})
             page = (Path(tmp) / "ns" / "index.html").read_text(encoding="utf-8")
             for name in declared:
                 self.assertIn(f'id="{name}"', page)

@@ -1,16 +1,41 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-workbench"
-version = "0.8.0"
-description = "See every signal a trading system produced, the rule that stopped it, and what each rule cost."
-readme = "README.md"
+version = "0.8.1"
+description = "See every signal a trading system produced, the rule that stopped it, and what each rule cost. Runs locally on your own data."
+readme = { file = "README.pypi.md", content-type = "text/markdown" }
 requires-python = ">=3.11"
-license = { text = "MIT" }
-dependencies = []
-keywords = ["trading", "signals", "backtesting", "what-if", "analysis", "rdf", "knowledge-graph", "mcp"]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Signal Workbench contributors" }]
+# Standard library only. Windows keeps no time-zone database of its own, so there Python's zoneinfo needs this one.
+dependencies = ['tzdata; sys_platform == "win32"']
+keywords = ["trading", "signals", "backtesting", "what-if", "replay", "analysis", "bootstrap", "rdf", "knowledge-graph", "mcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+
+[project.urls]
+Homepage = "https://github.com/markjspivey-xwisee/signal-workbench"
+Repository = "https://github.com/markjspivey-xwisee/signal-workbench"
+Demo = "https://markjspivey-xwisee.github.io/signal-workbench/"
+Documentation = "https://github.com/markjspivey-xwisee/signal-workbench/tree/main/docs"
+Changelog = "https://github.com/markjspivey-xwisee/signal-workbench/blob/main/CHANGELOG.md"
+Issues = "https://github.com/markjspivey-xwisee/signal-workbench/issues"
 
 [project.scripts]
 signal-workbench = "signal_workbench.cli:main"

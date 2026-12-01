@@ -17,8 +17,8 @@
 <p align="center">
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
   <img alt="Python 3.11 or later" src="https://img.shields.io/badge/python-3.11%2B-blue">
-  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-brightgreen">
-  <a href="CHANGELOG.md"><img alt="Version 0.8.0" src="https://img.shields.io/badge/version-0.8.0-informational"></a>
+  <img alt="Standard library only" src="https://img.shields.io/badge/standard%20library-only-brightgreen">
+  <a href="CHANGELOG.md"><img alt="Version 0.8.1" src="https://img.shields.io/badge/version-0.8.1-informational"></a>
 </p>
 
 <p align="center">
@@ -133,15 +133,20 @@ view.
 
 ## Quick start
 
-Python 3.11 or later. Nothing else to install.
+Python 3.11 or later. It uses the standard library only; on Windows, installing it also brings `tzdata`, Python's
+own time-zone data, which Windows does not have.
 
 ```
-pip install .
+pip install signal-workbench
 signal-workbench sample my-example
 signal-workbench build my-example/workbench.toml
 ```
 
-Open `my-example/workbench.html`. Without installing: `PYTHONPATH=src python -m signal_workbench sample my-example`.
+Open `my-example/workbench.html`.
+
+`pip install signal-workbench` works once the first release is on the package index. Until then, or to run the
+source as it is, install from a copy of this repository with `pip install .`, or do not install at all:
+`PYTHONPATH=src python -m signal_workbench sample my-example` (on Windows, `pip install tzdata` first).
 
 ### With your own data
 
@@ -210,7 +215,7 @@ read from an environment variable only, never stored and never printed.
 
 ## Status
 
-Version 0.8.0. The data contract, the vocabulary and the agent tools may still change before 1.0. Not yet built:
+Version 0.8.1. The data contract, the vocabulary and the agent tools may still change before 1.0. Not yet built:
 Parquet input, rules on text columns, scaling out of a position, and re-running a strategy's own signal detection
 with other settings. The API-key mode has been tested against a stand-in for the API only.
 

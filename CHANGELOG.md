@@ -1,7 +1,15 @@
 # Changes
 
-## Unreleased
+## 0.8.1
 
+- **Fixed on Windows:** a fresh install could not read any time zone ("not a known time zone name"), because
+  Windows has no time-zone database of its own. The package now depends on `tzdata` on Windows only, and the error
+  says what to install when the data is missing. Everywhere else it still needs nothing but Python.
+- Ready for the package index: project links, classifiers, an SPDX licence, and `README.pypi.md`, the README with
+  full addresses for where it is shown away from the repository (`tools/pypi_readme.py` writes it).
+- Workflows: `tests.yml` runs the tests on Linux and Windows for Python 3.11 to 3.13; `publish.yml` publishes to
+  PyPI when a GitHub release is published, by Trusted Publishing, with no stored token.
+- The pages build also publishes the README's pictures under `images/`.
 - Docs: where the vocabulary is published (the w3id.org namespace, the files on GitHub Pages, and a mirror on
   interego that may lag a release), and `docs/releasing.md`, the maintainers' release checklist.
 

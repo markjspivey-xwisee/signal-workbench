@@ -7,6 +7,7 @@
     OUT/ns/index.html              the vocabulary for people: every class and property, from the Turtle
     OUT/ns/signal-workbench.ttl    the vocabulary
     OUT/ns/context.jsonld          the JSON-LD context for strategy files
+    OUT/images/                    the README's pictures, for where the README is shown away from the repository
 
 https://w3id.org/signal-workbench/ns redirects to OUT/ns/, so those three paths must keep their names. To publish,
 replace the contents of the gh-pages branch with OUT and push it. Run from the project folder; it needs nothing but
@@ -94,6 +95,10 @@ def build(out):
     shutil.copyfile(ontology / "context.jsonld", out / "ns" / "context.jsonld")
     (out / "ns" / "index.html").write_text(vocabulary_page(turtle), encoding="utf-8", newline="\n")
     (out / ".nojekyll").write_text("", encoding="utf-8")
+    (out / "images").mkdir(exist_ok=True)
+    for picture in sorted((ROOT / "docs" / "images").iterdir()):
+        if picture.suffix in (".png", ".gif"):
+            shutil.copyfile(picture, out / "images" / picture.name)
     with tempfile.TemporaryDirectory() as tmp:
         folder = sample.write(Path(tmp) / "sample")
         dataset.build(config.load(folder / "workbench.toml"), out / "index.html")
