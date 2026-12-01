@@ -3,11 +3,41 @@
 See every signal your trading system produced, the one rule that stopped it (or that it was taken), and what each
 rule cost you.
 
+![The workbench page on the synthetic sample: totals, what-if sliders, the funnel of stopping rules and the running result](docs/images/overview.png)
+
+*Every picture on this page is the bundled synthetic sample: seeded random walks with made-up tickers and strategies.*
+
 It builds a single self-contained HTML page from three tables: your signals, minute bars, and (optionally) your real
 results. The page works offline and sends nothing anywhere. Nothing in this project can place or change an order.
 
 It is not tied to any broker, data vendor or trading framework. The built-in readers take CSV files; anything else
 is a small adapter you write (see [docs/adapters.md](docs/adapters.md)).
+
+## What you see
+
+**Move a slider, and every number follows.** Here the "Maximum spread" limit is loosened step by step: more signals
+are taken, the funnel and the after-tax total are re-tested in the browser, and the what-if line pulls away from the
+logged one.
+
+![Animation: the maximum-spread slider moves from 1.2% to 3% and the tiles, funnel and chart update](docs/images/what-if.gif)
+
+**It tells you when a total flatters itself.** This what-if closes positions earlier and lets through signals that
+were never quoted, so the page says how many signals dropped out of the total and how many are charged a default fee.
+A rule can hold several thresholds joined by "and" and "or".
+
+![A what-if on a rule with three thresholds, with the warning box above it](docs/images/warning.png)
+
+**Every signal, and the one rule that stopped it.** Sort, filter, and download what you see as CSV.
+
+![The signals table: time, symbol, measures, the stopping rule or "Taken", modelled and real result](docs/images/signals.png)
+
+**Two rules at once, every stop and target, and a session replayed through the day.**
+
+![The two-rule grid, the exit grid and the session replay](docs/images/grids-replay.png)
+
+**Light or dark, following your system setting.**
+
+![The same page in dark colours](docs/images/dark.png)
 
 ## What the page shows
 
