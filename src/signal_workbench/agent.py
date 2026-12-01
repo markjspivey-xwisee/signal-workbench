@@ -44,11 +44,20 @@ EXIT = {"type": "object", "description": "Another exit from the strategy's exit 
 VALUES = {"type": "object", "description": "Thresholds to change, by name as `summary` lists them, e.g. {\"spread\": 1.5, \"momentum.gap\": 10}. A threshold "
                                            "on the column \"time\" (unit \"clock\") is minutes after midnight; you may send it as \"HH:MM\".",
           "additionalProperties": {"type": ["number", "string"]}}
+RULE = {"type": "object", "description": "One more rule for the strategy, tested on every signal: a threshold on a measure, or on a formula over measures. A signal "
+                                         "passes when `formula op value` (or `column op value`). A formula may hold numbers, measure names as `summary` lists "
+                                         "them, `price`, `time`, + - * / ( ) and min(), max(), abs(); nothing else. Example: {\"key\": \"gap_per_rvol\", "
+                                         "\"label\": \"Gap per unit of relative volume\", \"formula\": \"gap_pct / rvol\", \"op\": \"<=\", \"value\": 15}.",
+        "properties": {"key": TEXT, "label": TEXT, "formula": TEXT, "column": TEXT, "op": {"type": "string", "enum": ["<=", ">=", "<", ">"]}, "value": NUMBER,
+                       "min": NUMBER, "max": NUMBER, "step": NUMBER, "unit": TEXT, "missing": {"type": "string", "enum": ["pass", "fail"]}},
+        "required": ["key", "op", "value"], "additionalProperties": False}
 TOOLS = [
     dict(name="summary", description="The strategies with their rules, thresholds (name, value, allowed range), exit and exit grid; the sessions covered; "
                                      "and for each strategy the count of signals by outcome and the as-logged modelled result. Reading a rule: a signal "
                                      "passes a threshold when `column op value`; thresholds of a rule with the same `group` must all pass, and the rule "
-                                     "passes when any one group passes; `missing` says whether a signal with no figure in the column passes or fails. "
+                                     "passes when any one group passes; `missing` says whether a signal with no figure in the column passes or fails. A threshold "
+                                     "may test a `formula` over the strategy's `measures` instead of one column. A rule marked `always` was never applied by "
+                                     "the system that wrote the log, so every what-if tests every signal against it. "
                                      "`exit_model` says how the stop behaves: `fixed` from the entry price, `trailing` from the best price since entry, or a "
                                      "model of the owner's own. An exit closes by the clock (`time`) or after a hold (`hold_minutes`).",
          inputSchema={"type": "object", "properties": {}, "additionalProperties": False}),
@@ -66,7 +75,8 @@ TOOLS = [
                                      "`real_or_noise` is the verdict on the difference: `better` or `worse` (a 95% interval from resampling the sessions that "
                                      "excludes zero), `noise` (it includes zero), or `insufficient_data` (a few sessions carry the result). Report the verdict "
                                      "with the total, never the total alone.",
-         inputSchema={"type": "object", "properties": {"strategy": TEXT, "values": VALUES, "exit": EXIT, "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "values": VALUES, "exit": EXIT, "new_rule": RULE,
+                                                       "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
                                                        "to": {"type": "string", "description": "last session, YYYY-MM-DD"},
                                                        "by_session": {"type": "boolean", "description": "also return the net result of every session (default false)"}},
                       "required": ["strategy"], "additionalProperties": False}),
@@ -84,9 +94,10 @@ TOOLS = [
                                            "Leave `strategy` out for all strategies together.",
          inputSchema={"type": "object", "properties": {"strategy": TEXT, "from": {"type": "string", "description": "first session, YYYY-MM-DD"},
                                                        "to": {"type": "string", "description": "last session, YYYY-MM-DD"}}, "additionalProperties": False}),
-    dict(name="propose", description="Record a proposal to change thresholds and/or the exit of one strategy. It changes nothing by itself: a person approves or rejects "
-                                     "it later. The evidence stored with it is computed by the workbench, over all sessions. Give an honest reason, including doubts.",
-         inputSchema={"type": "object", "properties": {"strategy": TEXT, "changes": VALUES, "exit": EXIT, "reason": TEXT,
+    dict(name="propose", description="Record a proposal to change thresholds and/or the exit of one strategy, or to add one rule to it. It changes nothing by itself: a "
+                                     "person approves or rejects it later. The evidence stored with it is computed by the workbench, over all sessions. Give an "
+                                     "honest reason, including doubts.",
+         inputSchema={"type": "object", "properties": {"strategy": TEXT, "changes": VALUES, "exit": EXIT, "new_rule": RULE, "reason": TEXT,
                                                        "by": {"type": "string", "description": "who is proposing, e.g. the assistant's name and the person it works for"}},
                       "required": ["strategy", "reason"], "additionalProperties": False}),
     dict(name="proposals", description="Proposals on file with their status (proposed, approved, rejected), the decision and its note.",
@@ -187,8 +198,10 @@ class Workbench:
                 not_modelled=sum(1 for r in rows if "mn" in r), as_logged=whatif.evaluate(cfg, self.full, st.name, by_session=False, held_back="include")["as_logged"],
                 exit=st.exit_dict(), exit_model=st.exit_model,
                 exit_grid={"stops": list(st.stops), "targets": list(st.targets), "holds" if st.time_kind == "hold" else "times": [st.time_text(t) for t in st.times]},
-                rules=[dict(key=r.key, label=r.label, thresholds=[dict(name=c.id, label=c.label, column=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
-                                                                       step=c.step, unit=c.unit, group=c.group, missing=c.missing) for c in r.conditions]) for r in st.rules]))
+                measures=data["strategies"][i]["columns"],
+                rules=[dict(key=r.key, label=r.label, **({"always": True} if r.always else {}),
+                            thresholds=[dict(name=c.id, label=c.label, **{"formula" if c.formula else "column": c.column}, op=c.op, value=c.value, min=c.min, max=c.max,
+                                             step=c.step, unit=c.unit, group=c.group, missing=c.missing) for c in r.conditions]) for r in st.rules]))
         return out
 
     def signals(self, strategy=None, session=None, outcome=None, symbol=None, limit=50, offset=0):
@@ -230,9 +243,9 @@ class Workbench:
         if name == "what_if":
             cfg, data = self.fresh()
             out = whatif.evaluate(cfg, data, args.get("strategy"), args.get("values"), args.get("exit"), args.get("from"), args.get("to"),
-                                  by_session=bool(args.get("by_session")))
+                                  by_session=bool(args.get("by_session")), new_rule=args.get("new_rule"))
             st = cfg.strategy(out["strategy"])
-            tried = trials.add(cfg, st, [(out["values"], out["exit_index"])], self.tried)
+            tried = trials.add(cfg, st, [(out["values"], out["exit_index"], out.get("new_rule"))], self.tried)
             out["trials"] = trials.note(out["real_or_noise"], tried, trials.count(cfg, st, self.tried)[1])
             return out
         if name == "sensitivity":
@@ -253,7 +266,7 @@ class Workbench:
         if name == "propose":
             cfg, data = self.fresh()
             doc = proposals.submit(cfg, data, args.get("strategy"), args.get("changes"), args.get("exit"), args.get("reason", ""), args.get("by") or client,
-                                   full=self.full, memory=self.tried)
+                                   full=self.full, memory=self.tried, new_rule=args.get("new_rule"))
             return dict(recorded=proposals.summary(doc), next="Nothing has changed. A person decides with: signal-workbench proposals approve|reject " + doc["id"])
         if name == "proposals":
             cfg, _ = self.fresh()

@@ -86,6 +86,10 @@ sw:order a owl:DatatypeProperty ; rdfs:domain sw:Rule ; rdfs:range xsd:integer ;
 sw:condition a owl:ObjectProperty ; rdfs:domain sw:Rule ; rdfs:range sw:Condition ; rdfs:label "condition" .
 sw:column a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "column" ;
     rdfs:comment "The name of a measure, or \"price\". On a condition: what it tests. On a measure: what it holds." .
+sw:formula a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:string ; rdfs:label "formula" ;
+    rdfs:comment "In place of a column: arithmetic over measure names, \"price\" and \"time\" with + - * / ( ) min() max() abs(). The number it gives is what the condition tests." .
+sw:always a owl:DatatypeProperty ; rdfs:domain sw:Rule ; rdfs:range xsd:boolean ; rdfs:label "always tested" ;
+    rdfs:comment "The system that wrote the log never applied this rule, so a what-if tests every signal against it." .
 sw:op a owl:DatatypeProperty ; rdfs:domain sw:Condition ; rdfs:range xsd:string ; rdfs:label "comparison" ;
     rdfs:comment "One of <= >= < >. A signal passes when: column op value." .
 sw:value a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "value" ;

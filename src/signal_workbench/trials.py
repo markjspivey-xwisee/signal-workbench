@@ -32,26 +32,27 @@ def _read(config: Config):
         return {"strategies": {}}
 
 
-def key(st: Strategy, values, index):
-    """One setting: the thresholds that differ from the configured ones, and the exit. None for the configured setting
-    itself, which is not a trial."""
+def key(st: Strategy, values, index, rule=None):
+    """One setting: the thresholds that differ from the configured ones, the exit, and a proposed new rule if there
+    is one. None for the configured setting itself, which is not a trial."""
     configured = {c.id: c.value for r in st.rules for c in r.conditions}
     changed = sorted((k, float(v)) for k, v in (values or {}).items() if configured.get(k) != v)
-    if not changed and index == st.live_index:
+    if not changed and index == st.live_index and not rule:
         return None
-    return hashlib.sha256(json.dumps([changed, index]).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([changed, index] + ([rule] if rule else []), sort_keys=True).encode()).hexdigest()[:16]
 
 
 def add(config: Config, st: Strategy, settings, memory=None):
-    """Count the settings in `settings` ([(values, exit index), ...]) that were not tried before. With `memory` (a
+    """Count the settings in `settings` ([(values, exit index), ...], each optionally with a proposed rule as a third
+    item) that were not tried before. With `memory` (a
     dict the caller keeps) nothing is written to disk: a read-only server counts for as long as it runs.
     Returns the number of distinct settings now on record for the strategy."""
     doc = memory if memory is not None else _read(config)
     mine = doc.setdefault("strategies", {}).setdefault(st.name, {"tried": 0, "since": None, "keys": {}})
     today = dt.datetime.now(config.timezone).date().isoformat()
     fresh = False
-    for values, index in settings:
-        k = key(st, values, index)
+    for values, index, *rule in settings:
+        k = key(st, values, index, *rule)
         if k is None or k in mine["keys"]:
             continue
         mine["tried"] += 1

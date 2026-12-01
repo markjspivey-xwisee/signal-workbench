@@ -176,6 +176,46 @@ The column `time` is the signal's own time of day, in the configured time zone. 
 The slider shows clock times. Inside, and in proposals and agent tools, the value is minutes after midnight of the
 session (630 for 10:30); an agent may send `"10:30"`. A time window is two conditions on `time` in one group.
 
+### A rule on a formula
+
+A threshold can test a number worked out from several columns. Give `formula` in place of `column`:
+
+```toml
+  [[strategy.rule]]
+  key = "stretch"
+  label = "Gap per unit of relative volume"
+  formula = "gap_pct / rvol"
+  op = "<="
+  value = 12
+  min = 0
+  max = 60
+  # always = true              # see below
+```
+
+A formula is arithmetic and nothing else:
+
+| It may hold | |
+|---|---|
+| numbers | `12`, `0.5`, `1e-3` |
+| names | a measure column, `price`, or `time` (the signal's minute of its session) |
+| operators | `+ - * /`, parentheses, a leading minus |
+| functions | `min(a, b, ...)`, `max(a, b, ...)`, `abs(a)` |
+
+There are no strings, comparisons, powers, attribute access or other functions, and a formula is at most 300
+characters. The text is read by a small parser of the workbench's own and never run as code, which is what makes it
+safe for an agent to propose one. The page is given the parsed tree and walks it by the same rules as Python, so the
+two agree on every value; the tests compare them on random formulas.
+
+A formula has **no value** for a signal when a column it reads is empty for that signal, when it divides by zero, or
+when a step overflows. The condition's `missing` then decides, as for any empty measure. It can stand anywhere a
+`column` can: on a rule, or on one condition of a rule with several.
+
+**`always = true`** says the system that wrote the log never applied this rule. No signal carries its key, so there
+is no logged decision to keep, and every what-if tests every signal against it, wherever its slider stands. With
+such a rule in the configuration, "what-if" differs from "as logged" before any slider moves: the difference is what
+the rule would have done. A rule added by an approved proposal is one of these (see [agents.md](agents.md)). Once
+your own system applies the rule and logs its key, write it into the configuration without `always`.
+
 ## What-if, exactly
 
 Limits change over time, so a signal's logged decision may not be what today's configured value would decide. The

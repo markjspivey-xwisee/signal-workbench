@@ -20,6 +20,9 @@ class ConfigError(ValueError):
     """A problem in the configuration file, worded for the person who wrote it."""
 
 
+from . import formula as formula_mod                         # noqa: E402  after ConfigError, which formula.py words its errors with
+
+
 def parse_clock(value, where):
     try:
         hour, minute = str(value).split(":")
@@ -45,7 +48,8 @@ def session_minute(minute, rollover):
 @dataclass(frozen=True)
 class Condition:
     """One threshold: `column` (a numeric column of the signal table, "price", or "time" for the signal's time of day
-    in minutes after midnight of its session) compared with `value`.
+    in minutes after midnight of its session) compared with `value`. With a `formula`, the number compared is worked
+    out from several columns (formula.py) and `column` holds the formula's text.
     `id` is the name of its slider: the rule's key, or "<rule key>.<condition key>" in a rule with several."""
     id: str
     label: str
@@ -58,6 +62,11 @@ class Condition:
     missing: str = "pass"        # what a signal with no value in the column does: "pass" or "fail"
     unit: str = ""
     group: int = 1
+    formula: tuple | None = None
+
+    def read(self, measure_of):
+        """The number this condition tests for one signal: `measure_of(column)` gives a signal's number or None."""
+        return measure_of(self.column) if self.formula is None else formula_mod.value(self.formula, measure_of)
 
     def passes(self, measure, value=None):
         value = self.value if value is None else value
@@ -70,17 +79,22 @@ class Condition:
 class Rule:
     """What a signal must pass to be taken. A rule holds one condition or several. Conditions that share a `group`
     must all pass; the rule passes when any one group passes. So "A and B" is two conditions in one group, and
-    "(A and B) or C" puts C in a group of its own."""
+    "(A and B) or C" puts C in a group of its own.
+
+    `always`: the system that wrote the log never applied this rule, so no signal carries its key and there is no
+    logged decision to keep. A what-if tests every signal against it, wherever its slider stands. A rule that an
+    approved proposal added is one of these."""
     key: str
     label: str
     conditions: tuple
+    always: bool = False
 
     def passes(self, measure_of, values=None):
         """`measure_of(column)` gives the signal's number or None. `values` may override thresholds by condition id."""
         values = values or {}
         groups = {}
         for c in self.conditions:
-            groups[c.group] = groups.get(c.group, True) and c.passes(measure_of(c.column), values.get(c.id))
+            groups[c.group] = groups.get(c.group, True) and c.passes(c.read(measure_of), values.get(c.id))
         return any(groups.values())
 
 
@@ -260,8 +274,12 @@ def _grid(values, live, where, reverse=False):
 
 
 def _condition(c, where, ident, label, rollover=None):
-    if not c.get("column"):
-        raise ConfigError(f"{where}: 'column' is required (a numeric column of the signal table, \"price\", or \"time\")")
+    if bool(c.get("column")) == bool(c.get("formula")):
+        raise ConfigError(f"{where}: give 'column' (a numeric column of the signal table, \"price\", or \"time\") or a 'formula' over such columns, and not both")
+    tree = None
+    if c.get("formula"):
+        tree = formula_mod.freeze(formula_mod.parse(c["formula"]))
+        c = {**c, "column": " ".join(str(c["formula"]).split())}
     op = c.get("op", "<=")
     if op not in OPS:
         raise ConfigError(f"{where}: 'op' must be one of {', '.join(OPS)}")
@@ -286,7 +304,7 @@ def _condition(c, where, ident, label, rollover=None):
     if isinstance(group, bool) or not isinstance(group, int) or group < 1:
         raise ConfigError(f"{where}: 'group' must be a whole number from 1 up")
     return Condition(id=ident, label=label, column=str(c["column"]), op=op, value=value, min=lo, max=hi, step=step,
-                     missing=missing, unit=str(c.get("unit", "clock" if timed else "")), group=group)
+                     missing=missing, unit=str(c.get("unit", "clock" if timed else "")), group=group, formula=tree)
 
 
 def _strategy(raw, i, defaults):
@@ -330,25 +348,8 @@ def _strategy(raw, i, defaults):
     targets = tuple([None] + _grid(grid.get("targets"), target, where))
     rules, seen = [], set()
     for j, r in enumerate(raw.get("rule") or ()):
-        rw = f"{where}, rule #{j + 1}"
-        key = r.get("key")
-        if not key or key in seen or key == "taken" or "." in str(key):
-            raise ConfigError(f"{rw}: 'key' is required, must be unique in the strategy, cannot be \"taken\" and cannot contain a dot")
-        seen.add(key)
-        nested = r.get("condition")
-        if nested is not None and "column" in r:
-            raise ConfigError(f"{rw}: give either 'column' on the rule itself, or [[strategy.rule.condition]] tables, not both")
-        if nested is not None and (not isinstance(nested, list) or not nested):
-            raise ConfigError(f"{rw}: [[strategy.rule.condition]] must be a list of tables")
-        conditions, cseen = [], set()
-        for n, c in enumerate(nested if nested is not None else [r]):
-            cw = rw if nested is None else f"{rw}, condition #{n + 1}"
-            ckey = None if nested is None else c.get("key")
-            if nested is not None and (not ckey or ckey in cseen or "." in str(ckey)):
-                raise ConfigError(f"{cw}: 'key' is required, must be unique in the rule and cannot contain a dot")
-            cseen.add(ckey)
-            conditions.append(_condition(c, cw, str(key) if nested is None else f"{key}.{ckey}", str(c.get("label", key if nested is None else ckey)), rollover))
-        rules.append(Rule(key=str(key), label=str(r.get("label", key)), conditions=tuple(conditions)))
+        rules.append(parse_rule(r, f"{where}, rule #{j + 1}", seen, rollover))
+        seen.add(rules[-1].key)
     notional = _number(raw, "notional", where, default=defaults["notional"])
     if notional <= 0:
         raise ConfigError(f"{where}: 'notional' must be above 0")
@@ -357,6 +358,32 @@ def _strategy(raw, i, defaults):
                     times=times, rules=tuple(rules), default_fee_pct=_number(costs, "default_fee_pct", where, default=defaults["fee"]),
                     default_spread_pct=_number(costs, "default_spread_pct", where, default=defaults["spread"]),
                     exit_model=exit_model, time_kind=time_kind, latest=latest, rollover=rollover)
+
+
+def parse_rule(r, rw, seen=(), rollover=None, always=None):
+    """One rule from its table: the form a [[strategy.rule]] takes, and the form an agent proposes a new rule in.
+    `seen` are the keys the strategy already has. `always` overrides the table's own setting."""
+    if not isinstance(r, dict):
+        raise ConfigError(f"{rw}: a rule is a table of settings")
+    key = r.get("key")
+    if not key or not isinstance(key, str) or key in seen or key == "taken" or "." in key:
+        raise ConfigError(f"{rw}: 'key' is required, must be unique in the strategy, cannot be \"taken\" and cannot contain a dot")
+    nested = r.get("condition")
+    if nested is not None and ("column" in r or "formula" in r):
+        raise ConfigError(f"{rw}: give either 'column' on the rule itself, or [[strategy.rule.condition]] tables, not both")
+    if nested is not None and (not isinstance(nested, list) or not nested):
+        raise ConfigError(f"{rw}: [[strategy.rule.condition]] must be a list of tables")
+    conditions, cseen = [], set()
+    for n, c in enumerate(nested if nested is not None else [r]):
+        cw = rw if nested is None else f"{rw}, condition #{n + 1}"
+        ckey = None if nested is None else c.get("key")
+        if nested is not None and (not ckey or ckey in cseen or "." in str(ckey)):
+            raise ConfigError(f"{cw}: 'key' is required, must be unique in the rule and cannot contain a dot")
+        cseen.add(ckey)
+        conditions.append(_condition(c, cw, key if nested is None else f"{key}.{ckey}", str(c.get("label", key if nested is None else ckey)), rollover))
+    if not isinstance(r.get("always", False), bool):
+        raise ConfigError(f"{rw}: 'always' must be true or false")
+    return Rule(key=key, label=str(r.get("label", key)), conditions=tuple(conditions), always=r.get("always", False) if always is None else always)
 
 
 def _plain(node):
@@ -424,6 +451,13 @@ def apply_entries(strategies, entries):
                 continue
             st = replace(st, rules=tuple(replace(r, conditions=tuple(replace(c, value=float(value)) if c.id == key else c for c in r.conditions)) for r in st.rules))
             done.append(f"{key} = {value:g}")
+        if isinstance(e.get("rule"), dict):                    # a rule a proposal added: tested on every signal, since no log applied it
+            try:
+                rule = parse_rule(e["rule"], "rule", {r.key for r in st.rules}, st.rollover, always=True)
+                st = replace(st, rules=st.rules + (rule,))
+                done.append(f"new rule {rule.key!r}: {rule.conditions[0].column} {rule.conditions[0].op} {rule.conditions[0].value:g}")
+            except ConfigError as exc:
+                notes.append(f"approved {e.get('id')}: new rule skipped ({exc})")
         ex = e.get("exit")
         if isinstance(ex, dict):
             try:

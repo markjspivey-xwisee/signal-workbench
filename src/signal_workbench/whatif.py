@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
-from . import stats
-from .config import Config, ConfigError, Strategy, clock, parse_clock, session_minute
+from . import formula, stats
+from .config import Config, ConfigError, Strategy, clock, parse_clock, parse_rule, session_minute
 
 
 def measure(row, column):
@@ -26,13 +27,15 @@ def outcome(st: Strategy, row, values=None, hold=True):
     values = values or {}
     logged = row["o"]
 
+    read = lambda column: measure(row, column)
+
     def held(rule):
-        return hold and all(values.get(c.id, c.value) == c.value for c in rule.conditions)
+        return hold and not rule.always and all(values.get(c.id, c.value) == c.value for c in rule.conditions)
 
     def test(rule):
-        if logged == rule.key and all(measure(row, c.column) is None for c in rule.conditions):
+        if logged == rule.key and all(c.read(read) is None for c in rule.conditions):
             return False                    # stopped by this rule with no figure to test: it stays stopped
-        return rule.passes(lambda column: measure(row, column), values)
+        return rule.passes(read, values)
 
     for rule in st.rules:
         if held(rule):
@@ -148,6 +151,29 @@ def warnings(config: Config, st: Strategy, logged, taken, index):
     return out
 
 
+def with_rule(config: Config, data, st: Strategy, raw):
+    """The configuration with one more rule on a strategy: how a proposed rule is scored before anyone approves it.
+
+    `raw` is the rule as a table: key, label, `formula` (or `column`), op, value, and optionally min, max, step,
+    unit, missing. It has one condition, reads only columns the strategy's signals carry, and is tested on every
+    signal, since no log ever applied it. Returns (configuration, strategy, the rule as it will be stored)."""
+    if not isinstance(raw, dict):
+        raise ConfigError("new_rule must be an object: key, label, formula (or column), op, value")
+    unknown = set(raw) - {"key", "label", "formula", "column", "op", "value", "min", "max", "step", "unit", "missing"}
+    if unknown:
+        raise ConfigError(f"new_rule: unknown key(s) {', '.join(sorted(unknown))}; it takes key, label, formula or column, op, value, min, max, step, unit, missing")
+    rule = parse_rule(raw, "new_rule", {r.key for r in st.rules}, st.rollover, always=True)
+    c = rule.conditions[0]
+    have = set(data["strategies"][config.strategies.index(st)]["columns"]) | {"price", "time"}
+    used = formula.names(c.formula) if c.formula else {c.column}
+    if used - have:
+        raise ConfigError(f"new_rule reads {', '.join(sorted(used - have))}, which no signal of {st.name!r} carries; it has: {', '.join(sorted(have))}")
+    stored = {"key": rule.key, "label": rule.label, "formula" if c.formula else "column": c.column, "op": c.op, "value": c.value, "min": c.min, "max": c.max,
+              "step": c.step, "unit": c.unit, "missing": c.missing}
+    more = replace(st, rules=st.rules + (rule,))
+    return replace(config, strategies=tuple(more if s is st else s for s in config.strategies)), more, stored
+
+
 def sweep(lo, hi, step, current, points=9):
     """The values a setting is tried at: `points` of them spread evenly over its range, on its step, and the value it
     has now. The page uses the same arithmetic, so both try exactly the same numbers."""
@@ -227,16 +253,22 @@ def sensitivity(config: Config, data, strategy, values=None, exit=None, first=No
                         "the fact: with several settings tried, some look good by luck. A model on minute bars, not an account.")
 
 
-def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True, held_back="leave_out"):
+def evaluate(config: Config, data, strategy, values=None, exit=None, first=None, last=None, hold=True, by_session=True, held_back="leave_out", new_rule=None):
     """Score a set of threshold changes (and optionally another exit) against the log.
 
     Returns the as-logged and proposed totals, how many signals change, and the result session by session.
     Sessions held back by [model] hold_back are left out. `held_back="only"` scores those alone and "include" scores
     every session; both need `data` collected with reveal=True, and are for the one-time scoring of a proposal and
-    for the forward ledger, never for a what-if."""
+    for the forward ledger, never for a what-if.
+
+    `new_rule` adds one rule to the strategy for this scoring only (see with_rule): a threshold on a column, or on a
+    formula over columns. Nothing is saved."""
     st = config.strategy(strategy)
     if st is None:
         raise ConfigError(f"no strategy named {strategy!r}; there are: {', '.join(s.name for s in config.strategies)}")
+    stored_rule = None
+    if new_rule:
+        config, st, stored_rule = with_rule(config, data, st, new_rule)
     values = check_values(st, values)
     index = exit_index(st, exit)
     si = config.strategies.index(st)
@@ -275,7 +307,7 @@ def evaluate(config: Config, data, strategy, values=None, exit=None, first=None,
                 sessions_better=sum(1 for s in sessions if s["proposed_net"] > s["as_logged_net"] + 0.005),
                 sessions_worse=sum(1 for s in sessions if s["proposed_net"] < s["as_logged_net"] - 0.005), real_or_noise=real_or_noise,
                 **({"by_session": sessions} if by_session else {}),
-                **({"warnings": warn} if warn else {}), **extra,
+                **({"warnings": warn} if warn else {}), **extra, **({"new_rule": stored_rule} if stored_rule else {}),
                 **({"held_back": dict(sessions=len(kept_back), first=kept_back[0], last=kept_back[-1], note="These sessions are kept out of every what-if. They are "
                                       "scored once, separately, when a change is proposed, and that score goes to the person deciding.")} if kept_back else {}),
                 after_tax_rule=f"after_tax = gross, less {config.tax_rate:.0%} of a positive gross, less fees. gross is after the spread; net = gross less fees.",

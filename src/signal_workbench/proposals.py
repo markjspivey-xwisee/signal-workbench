@@ -63,9 +63,9 @@ def get(config: Config, ident):
     return json.loads(file.read_text(encoding="utf-8"))
 
 
-def held_back_score(config: Config, full, strategy, changes, exit):
+def held_back_score(config: Config, full, strategy, changes, exit, new_rule=None):
     """The one-time score of a proposed change on the held-back sessions. `full` is data collected with reveal=True."""
-    ev = evaluate(config, full, strategy, changes, exit, by_session=False, held_back="only")
+    ev = evaluate(config, full, strategy, changes, exit, by_session=False, held_back="only", new_rule=new_rule)
     n, diff = ev["sessions_scored"], round(ev["proposed"]["after_tax"] - ev["as_logged"]["after_tax"], 2)
     seen = set(full["meta"].get("held_back") or ())
     looks = sum(1 for d in read_all(config) if d.get("strategy") == ev["strategy"] and seen & set((d.get("held_back") or {}).get("dates") or ()))
@@ -87,32 +87,35 @@ def public(doc):
                                     "person deciding, at the command line, not to the proposer"))
 
 
-def submit(config: Config, data, strategy, changes=None, exit=None, reason="", by="unknown", full=None, memory=None):
+def submit(config: Config, data, strategy, changes=None, exit=None, reason="", by="unknown", full=None, memory=None, new_rule=None):
     """Record a proposal to change thresholds and/or the exit of one strategy. Returns the stored document, with the
     evidence this tool computed for it. With a hold-back configured, `full` (data collected with reveal=True) lets the
-    change be scored once on the held-back sessions; `data` itself is used when it was collected that way."""
-    if not changes and not exit:
-        raise ConfigError("a proposal needs 'changes' (thresholds by name) or an 'exit', or both")
+    change be scored once on the held-back sessions; `data` itself is used when it was collected that way.
+    `new_rule` proposes one more rule for the strategy: a threshold on a column or on a formula (whatif.with_rule)."""
+    if not changes and not exit and not new_rule:
+        raise ConfigError("a proposal needs 'changes' (thresholds by name), an 'exit' or a 'new_rule'")
     if not isinstance(reason, str) or not reason.strip():
         raise ConfigError("a proposal needs a 'reason': say in plain words why the change should help")
     if len(read_all(config, "proposed")) >= MAX_OPEN:
         raise ConfigError(f"{MAX_OPEN} proposals are already waiting for a decision; none can be added until some are decided")
-    evidence = evaluate(config, data, strategy, changes, exit)                 # also validates names, ranges and the exit
+    evidence = evaluate(config, data, strategy, changes, exit, new_rule=new_rule)   # also validates names, ranges, the exit and the rule
     st = config.strategy(strategy)
-    tried = trials.add(config, st, [(evidence["values"], evidence["exit_index"])], memory)   # the proposed setting is itself one tried
-    changes = {k: v for k, v in evidence["values"].items() if v != next(c.value for r in st.rules for c in r.conditions if c.id == k)}
+    rule = evidence.get("new_rule")
+    tried = trials.add(config, st, [(evidence["values"], evidence["exit_index"], rule)], memory)   # the proposed setting is itself one tried
+    configured = {c.id: c.value for r in st.rules for c in r.conditions}
+    changes = {k: v for k, v in evidence["values"].items() if k in configured and v != configured[k]}
     new_exit = evidence["exit"] if exit and exit_index(st, exit) != st.live_index else None
-    if not changes and new_exit is None:
+    if not changes and new_exit is None and not rule:
         raise ConfigError("the proposal changes nothing: every value equals what is configured now")
     created = _now(config)
-    body = dict(strategy=st.name, changes=changes, exit=new_exit, reason=reason.strip()[:MAX_REASON], by=str(by)[:200])
+    body = dict(strategy=st.name, changes=changes, exit=new_exit, **({"rule": rule} if rule else {}), reason=reason.strip()[:MAX_REASON], by=str(by)[:200])
     ident = "p-" + created[:10].replace("-", "") + "-" + hashlib.sha256(json.dumps([body, created], sort_keys=True).encode()).hexdigest()[:8]
     doc = {"@type": "Proposal", "id": ident, "status": "proposed", "created": created, **body,
            "configured": {c.id: c.value for r in st.rules for c in r.conditions if c.id in changes}, "evidence": evidence,
            "trials": trials.note(evidence["real_or_noise"], tried, trials.count(config, st, memory)[1])}
     full = full if full is not None else (data if data["meta"].get("revealed", True) else None)
     if full is not None and full["meta"].get("held_back"):
-        doc["held_back"] = held_back_score(config, full, strategy, changes, exit)
+        doc["held_back"] = held_back_score(config, full, strategy, changes, exit, rule)
     _write(folder(config) / f"{ident}.json", doc)
     return doc
 
@@ -127,7 +130,8 @@ def decide(config: Config, ident, approve, by, note=""):
     if approve:
         ledger = folder(config) / "approved.json"
         entries = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else []
-        entries.append(dict(id=ident, strategy=doc["strategy"], changes=doc.get("changes") or {}, exit=doc.get("exit"), approved=doc["decision"]["at"], by=str(by)))
+        entries.append(dict(id=ident, strategy=doc["strategy"], changes=doc.get("changes") or {}, exit=doc.get("exit"), **({"rule": doc["rule"]} if doc.get("rule") else {}),
+                            approved=doc["decision"]["at"], by=str(by)))
         _write(ledger, entries)
     _write(folder(config) / f"{ident}.json", doc)
     return doc
@@ -149,7 +153,8 @@ def forward(base: Config, data):
     entries = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
     out = []
     for n, e in enumerate(entries):
-        row = dict(id=e.get("id"), strategy=e.get("strategy"), changes=e.get("changes") or {}, exit=e.get("exit"), approved=e.get("approved"))
+        row = dict(id=e.get("id"), strategy=e.get("strategy"), changes=e.get("changes") or {}, exit=e.get("exit"), approved=e.get("approved"),
+                   **({"rule": e["rule"]} if e.get("rule") else {}))
         seen_to = str(e.get("approved") or "")[:10]
         try:
             seen_to = (get(base, e.get("id")).get("evidence") or {}).get("last") or seen_to
@@ -158,8 +163,8 @@ def forward(base: Config, data):
         try:
             after = (dt.date.fromisoformat(seen_to) + dt.timedelta(days=1)).isoformat()
             before = replace(base, strategies=apply_entries(base.strategies, entries[:n])[0])
-            parts = dict(seen=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), last=seen_to, by_session=False, held_back="include"),
-                         since=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), first=after, by_session=False, held_back="include"))
+            parts = dict(seen=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), last=seen_to, by_session=False, held_back="include", new_rule=e.get("rule")),
+                         since=evaluate(before, data, e.get("strategy"), e.get("changes"), e.get("exit"), first=after, by_session=False, held_back="include", new_rule=e.get("rule")))
         except (ConfigError, ValueError) as exc:
             out.append(dict(row, cannot_score=str(exc)))
             continue
@@ -182,7 +187,7 @@ def summary(doc, private=False):
     e = doc.get("evidence") or {}
     a, p = (e.get("as_logged") or {}).get("after_tax"), (e.get("proposed") or {}).get("after_tax")
     return dict(id=doc["id"], status=doc["status"], strategy=doc.get("strategy"), by=doc.get("by"), created=doc.get("created"), changes=doc.get("changes"),
-                exit=doc.get("exit"), reason=doc.get("reason"), after_tax_as_logged=a, after_tax_proposed=p,
+                exit=doc.get("exit"), **({"rule": doc["rule"]} if doc.get("rule") else {}), reason=doc.get("reason"), after_tax_as_logged=a, after_tax_proposed=p,
                 sessions_scored=e.get("sessions_scored"), sessions_better=e.get("sessions_better"), sessions_worse=e.get("sessions_worse"),
                 **({"real_or_noise": {k: e["real_or_noise"].get(k) for k in ("verdict", "sentence")}} if e.get("real_or_noise") else {}),
                 **({"warnings": e["warnings"]} if e.get("warnings") else {}), **({"trials": doc["trials"]} if doc.get("trials") else {}),

@@ -7,7 +7,7 @@ import json
 from importlib import resources
 from pathlib import Path
 
-from . import __version__, gaps
+from . import __version__, formula, gaps
 from .config import Config, clock
 from .model import exit_model, trail
 from .sources import cached, make
@@ -175,15 +175,17 @@ def _collect(config: Config, log):
         mine = [r for r in rows if config.strategies[r["s"]] is st]
         for rule in st.rules:
             for c in rule.conditions:
-                if mine and c.column not in ("price", "time") and c.column not in columns[st.name]:
-                    log(f"strategy {st.name!r}: rule {rule.key!r} tests column {c.column!r}, which no signal carries")
+                for name in sorted(formula.names(c.formula) if c.formula else {c.column}):
+                    if mine and name not in ("price", "time") and name not in columns[st.name]:
+                        log(f"strategy {st.name!r}: rule {rule.key!r} tests column {name!r}, which no signal carries")
         strategies.append(dict(
             name=st.name, side=st.side, notional=st.notional, live=st.live_index, stops=list(st.stops), targets=list(st.targets),
             times=[st.time_text(t) for t in st.times], time_kind=st.time_kind, exit_model=st.exit_model, latest=None if st.latest is None else clock(st.latest),
             tv=list(st.times), latest_m=st.latest,            # the time axis and the clock cap as numbers, for the trade chart
             fee=st.default_fee_pct, spread=st.default_spread_pct,
-            rules=[dict(key=r.key, label=r.label, conds=[dict(id=c.id, label=c.label, col=c.column, op=c.op, value=c.value, min=c.min, max=c.max,
-                                                              step=c.step, missing=c.missing, unit=c.unit, group=c.group) for c in r.conditions]) for r in st.rules],
+            rules=[dict(key=r.key, label=r.label, **({"always": True} if r.always else {}),
+                        conds=[dict(id=c.id, label=c.label, col=c.column, op=c.op, value=c.value, min=c.min, max=c.max, step=c.step, missing=c.missing, unit=c.unit,
+                                    group=c.group, **({"f": formula.thaw(c.formula)} if c.formula else {})) for c in r.conditions]) for r in st.rules],
             columns=sorted(columns[st.name])))
     chart, kept = {}, 0
     for (day, symbol), (taken, first, last, mine) in sorted(charts.items(), key=lambda kv: (not kv[1][0], [-ord(c) for c in kv[0][0]], kv[0][1])):

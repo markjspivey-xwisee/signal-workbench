@@ -156,6 +156,8 @@ function label(st, key) {
   return r ? r.label : key.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 }
 function measure(r, col) { return col === "price" ? (r.px ?? null) : col === "time" ? r.m : (r.v && r.v[col] != null ? r.v[col] : null); }
+// The number a condition tests: a column of the signal, or a formula over columns.
+function reading(c, r) { return c.f ? formulaValue(c.f, col => measure(r, col)) : measure(r, c.col); }
 function passes(c, value, limit) {
   if (value == null) return c.missing === "pass";
   return c.op === "<=" ? value <= limit : c.op === ">=" ? value >= limit : c.op === "<" ? value < limit : value > limit;
@@ -163,14 +165,14 @@ function passes(c, value, limit) {
 // Conditions sharing a group must all pass; the rule passes when any one group passes.
 function rulePasses(rule, r, vals) {
   const groups = new Map();
-  for (const c of rule.conds) groups.set(c.group, (groups.get(c.group) ?? true) && passes(c, measure(r, c.col), vals[c.id]));
+  for (const c of rule.conds) groups.set(c.group, (groups.get(c.group) ?? true) && passes(c, reading(c, r), vals[c.id]));
   for (const ok of groups.values()) if (ok) return true;
   return false;
 }
 // A signal logged as stopped by this rule that carries none of the rule's numbers stays stopped: the log says so and
 // gives no figure to test against.
 function test(rule, r, vals) {
-  if (r.o === rule.key && rule.conds.every(c => measure(r, c.col) == null)) return false;
+  if (r.o === rule.key && rule.conds.every(c => reading(c, r) == null)) return false;
   return rulePasses(rule, r, vals);
 }
 // What a signal becomes under the slider values.
@@ -179,7 +181,7 @@ function test(rule, r, vals) {
 // So with every slider at its configured value, what-if equals as logged.
 function whatIf(st, r, vals, anchor = state.anchor) {
   if (r.hb) return r.o;                                  // a held-back session: no what-if reaches it
-  const held = rule => anchor && rule.conds.every(c => vals[c.id] === c.value);
+  const held = rule => anchor && !rule.always && rule.conds.every(c => vals[c.id] === c.value);   // a rule the log never applied is always tested
   for (const rule of st.rules) {
     if (held(rule)) { if (r.o === rule.key) return rule.key; }
     else if (!test(rule, r, vals)) return rule.key;
@@ -274,6 +276,29 @@ function sweep(lo, hi, step, current, points = 9) {
   for (let i = 0; i < points; i++) { const k = Math.floor((hi - lo) * i / (points - 1) / step + 0.5); set.add(Math.floor((lo + k * step) * 1e6 + 0.5) / 1e6); }
   return [...set].filter(v => v >= lo - 1e-9 && v <= hi + 1e-9).sort((a, b) => a - b);
 }
+// A formula's value for one signal: the tree formula.py parsed, walked by the same rules. `get(name)` gives a number
+// or null. Null when a name has no value, on division by zero, and when any step is not a finite number.
+function formulaValue(tree, get) {
+  const kind = tree[0];
+  if (kind === "n") return tree[1];
+  if (kind === "v") { const got = get(tree[1]); return typeof got === "number" && Number.isFinite(got) ? got : null; }
+  if (kind === "f") {
+    const args = [];
+    for (let i = 2; i < tree.length; i++) { const x = formulaValue(tree[i], get); if (x === null) return null; args.push(x); }
+    if (tree[1] === "abs") return args[0] < 0 ? -args[0] : args[0];
+    let out = args[0];
+    for (let i = 1; i < args.length; i++) if (tree[1] === "min" ? args[i] < out : args[i] > out) out = args[i];
+    return out;
+  }
+  const a = formulaValue(tree[1], get);
+  if (a === null) return null;
+  if (kind === "neg") return -a;
+  const b = formulaValue(tree[2], get);
+  if (b === null) return null;
+  if (kind === "/" && b === 0) return null;
+  const out = kind === "/" ? a / b : kind === "+" ? a + b : kind === "-" ? a - b : a * b;
+  return Number.isFinite(out) ? out : null;
+}
 /*SHARED-END*/
 function verdictText(v) {
   const range = `95 of 100 resamplings of these sessions put it between ${money(v.low)} and ${money(v.high)}`;
@@ -308,7 +333,7 @@ function drawControls() {
   $("tabs").innerHTML = S.map((s, i) => `<button data-i="${i}" aria-pressed="${i === state.s}">${esc(s.name)}</button>`).join("");
   const slider = c => `<div class="rule"><label for="r_${esc(c.id)}"><span>${esc(c.label)}</span><b id="v_${esc(c.id)}"></b></label>
     <input type="range" id="r_${esc(c.id)}" data-key="${esc(c.id)}" min="${c.min}" max="${c.max}" step="${c.step}" value="${state.vals[c.id]}">
-    <div class="live">${esc(c.col)} ${esc(c.op)} this value. Configured: ${esc(amount(c.value, c.unit))}. Signals with no value ${c.missing === "pass" ? "pass" : "are stopped"}.</div></div>`;
+    <div class="live">${c.f ? "formula: " : ""}${esc(c.col)} ${esc(c.op)} this value. Configured: ${esc(amount(c.value, c.unit))}. Signals with no value ${c.missing === "pass" ? "pass" : "are stopped"}.${st.rules.find(r => r.conds.includes(c)).always ? " The log never applied this rule, so it is tested on every signal, wherever the slider stands." : ""}</div></div>`;
   $("rules").innerHTML = st.rules.length ? st.rules.map(r => {
     if (r.conds.length === 1) return slider(r.conds[0]);
     const groups = [...new Set(r.conds.map(c => c.group))].sort((a, b) => a - b);

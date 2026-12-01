@@ -29,6 +29,8 @@
     "condition": {"@id": "sw:condition", "@container": "@set"},
     "key": "sw:key",
     "column": "sw:column",
+    "formula": "sw:formula",
+    "always": {"@id": "sw:always", "@type": "xsd:boolean"},
     "op": "sw:op",
     "value": {"@id": "sw:value", "@type": "xsd:double"},
     "min": {"@id": "sw:min", "@type": "xsd:double"},

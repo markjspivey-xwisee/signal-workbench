@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from signal_workbench import account, agent, cli, config, dataset, gaps, graph, llm, proposals, sample, stats, trials, whatif
+from signal_workbench import account, agent, cli, config, dataset, formula, gaps, graph, llm, proposals, sample, stats, trials, whatif
 from signal_workbench import model
 from signal_workbench.model import after_tax, grid_returns, path
 from signal_workbench.sources import CachedBars, DataError, parse_time
@@ -1086,6 +1086,159 @@ class BarCache(unittest.TestCase):
             self.assertTrue(all("gx" not in r for r in changed["rows"] if r["d"] == "2030-01-07" and r["sym"] == sym))
 
 
+class FormulaRules(unittest.TestCase):
+    def test_what_a_formula_may_hold(self):
+        self.assertEqual(formula.parse("gap_pct / rvol"), ["/", ["v", "gap_pct"], ["v", "rvol"]])
+        self.assertEqual(formula.parse(" 1 + 2*x - -y "), ["-", ["+", ["n", 1.0], ["*", ["n", 2.0], ["v", "x"]]], ["neg", ["v", "y"]]])
+        self.assertEqual(formula.parse("abs(price-vwap)/price*100"), ["*", ["/", ["f", "abs", ["-", ["v", "price"], ["v", "vwap"]]], ["v", "price"]], ["n", 100.0]])
+        self.assertEqual(formula.parse("min(a, 2.5e1, .5)"), ["f", "min", ["v", "a"], ["n", 25.0], ["n", 0.5]])
+        self.assertEqual(formula.parse("(a)"), ["v", "a"])
+        self.assertEqual(formula.names(formula.parse("max(a, b) / (a + time) - 3")), {"a", "b", "time"})
+        tree = formula.parse("min(a, 2) + b")
+        self.assertEqual(formula.thaw(formula.freeze(tree)), tree)
+        self.assertIsInstance(hash(formula.freeze(tree)), int)
+        # nothing but arithmetic gets through: this is what keeps a proposed rule from being code
+        for bad, text in (("a ** 2", "not expected"), ("__import__('os').system('x')", "not allowed"), ("a.b", "not allowed"), ("a[0]", "not allowed"), ('"x"', "not allowed"),
+                          ("a > b", "not allowed"), ("a; b", "not allowed"), ("a = 1", "not allowed"), ("lambda: 1", "not allowed"), ("eval(a)", "no function 'eval'"),
+                          ("open(a)", "no function"), ("abs(a, b)", "takes 1 argument"), ("min(a)", "takes 2 to 8"), ("(a + b", "expected \\)"), ("a +", "at the end"),
+                          ("a b", "not expected"), ("2x", "not expected"), ("", "must be text"), ("   ", "must be text"), ("a" * 301, "longer than 300"),
+                          ("(" * 25 + "a" + ")" * 25, "nested more than"), ("+".join(["a"] * 60), "too long"), ("1e999", "too large"), ("a\n@b", "not allowed"), ("a ? b : c", "not allowed"),
+                          ("`a`", "not allowed"), ("a % b", "not allowed"), ("a // b", "not expected"), ("f(", "no function")):
+            with self.assertRaisesRegex(config.ConfigError, text, msg=bad):
+                formula.parse(bad)
+        for not_text in (None, 5, ["a"]):
+            with self.assertRaisesRegex(config.ConfigError, "must be text"):
+                formula.parse(not_text)
+
+    def test_what_a_formula_is_worth(self):
+        get = {"a": 6.0, "b": 4, "zero": 0.0, "gone": None, "huge": 1e308, "flag": True}.get
+        val = lambda text: formula.value(formula.parse(text), get)
+        self.assertEqual([val(t) for t in ("a / b", "a - b * 2", "-(a + b)", "abs(b - a)", "min(a, b, 9)", "max(a, b, -1)", "(a + b) / 2", "2")], [1.5, -2.0, -10.0, 2.0, 4.0, 6.0, 5.0, 2.0])
+        self.assertIsInstance(val("b"), float)
+        for no_value in ("gone + 1", "a / zero", "a / (b - 4)", "huge * 10", "huge + huge", "min(a, gone)", "unknown * 2", "abs(gone)", "flag + 1", "-gone", "1 / zero - 1 / zero"):
+            self.assertIsNone(val(no_value), no_value)
+
+    @staticmethod
+    def random_tree(rnd, depth=0):
+        roll = rnd.random()
+        if depth > 4 or roll < 0.3:
+            return ["v", rnd.choice("abcdefg")] if rnd.random() < 0.7 else ["n", rnd.choice([0.0, 1.0, 2.5, 100.0, 1e-9, 3e200, 0.1])]
+        sub = lambda: FormulaRules.random_tree(rnd, depth + 1)
+        if roll < 0.75:
+            return [rnd.choice("+-*/"), sub(), sub()]
+        if roll < 0.82:
+            return ["neg", sub()]
+        name = rnd.choice(("min", "max", "abs"))
+        return ["f", name] + [sub() for _ in range(1 if name == "abs" else rnd.randint(2, 4))]
+
+    @staticmethod
+    def as_text(tree):
+        kind = tree[0]
+        if kind == "n":
+            return repr(tree[1])
+        if kind == "v":
+            return tree[1]
+        if kind == "neg":
+            return "-(" + FormulaRules.as_text(tree[1]) + ")"
+        if kind == "f":
+            return tree[1] + "(" + ", ".join(FormulaRules.as_text(t) for t in tree[2:]) + ")"
+        return "(" + FormulaRules.as_text(tree[1]) + " " + kind + " " + FormulaRules.as_text(tree[2]) + ")"
+
+    def test_python_and_the_page_give_the_same_value(self):
+        rnd = random.Random(8)
+        cases = []
+        for _ in range(400):
+            tree = self.random_tree(rnd)
+            get = {name: rnd.choice([None, 0.0, -0.0, 1.0, -3.5, 0.1, 0.2, 7.0, 1e-300, 1e300, -1e300, 123456.789, rnd.uniform(-50, 50), rnd.lognormvariate(0, 3)]) for name in "abcdef"}
+            cases.append((tree, get))
+            self.assertEqual(formula.value(formula.parse(self.as_text(tree)), get.get), formula.value(tree, get.get), "written out and read back, the same value")
+        want = [formula.value(tree, get.get) for tree, get in cases]
+        self.assertTrue(sum(v is None for v in want) > 40 and sum(v is not None for v in want) > 150, "both kinds of answer are exercised")
+        if not NODE:
+            self.skipTest("Node.js is not installed: the page's formula evaluation is not compared with Python's (set SIGNAL_WORKBENCH_NODE)")
+        got = run_js("INPUT.map(([tree, get]) => formulaValue(tree, name => name in get ? get[name] : null))", cases)
+        self.assertEqual(len(got), len(want))
+        for g, w, (tree, _get) in zip(got, want, cases):
+            self.assertEqual(g, w, self.as_text(tree))                # to the last digit; None is null
+
+    def test_a_rule_on_a_formula_in_the_configuration(self):
+        raw = json.loads(json.dumps(BASE))
+        raw["strategy"][0]["rule"].append({"key": "stretch", "label": "Gap per volume", "formula": "gap_pct  /  rvol", "op": "<=", "value": 10, "min": 0, "max": 40, "always": True})
+        st = config.parse(raw).strategies[0]
+        rule = st.rules[1]
+        c = rule.conditions[0]
+        self.assertEqual((rule.always, c.column, c.formula, c.id), (True, "gap_pct / rvol", (("/", ("v", "gap_pct"), ("v", "rvol"))), "stretch"))
+        self.assertTrue(rule.passes({"gap_pct": 30.0, "rvol": 3.0}.get) and not rule.passes({"gap_pct": 30.0, "rvol": 2.0}.get))
+        self.assertTrue(rule.passes({"gap_pct": 30.0}.get), "no value: the condition's 'missing' decides, pass by default")
+        self.assertTrue(rule.passes({"gap_pct": 30.0, "rvol": 2.0}.get, {"stretch": 20.0}))
+        row = {"s": 0, "px": 5.0, "m": 600, "o": "taken", "v": {"spread_pct": 0.5, "gap_pct": 30.0, "rvol": 2.0}}
+        self.assertEqual(whatif.outcome(st, row), "stretch", "an always rule is tested even with its slider at the configured value")
+        self.assertEqual(whatif.outcome(st, {**row, "v": {**row["v"], "rvol": 5.0}}), "taken")
+        for change, text in (({"column": "x", "formula": "a"}, "not both"), ({"op": "<="}, "give 'column'"), ({"formula": "a ** 2"}, "not expected"), ({"formula": "a", "always": "yes"}, "always")):
+            bad = json.loads(json.dumps(BASE)); bad["strategy"][0]["rule"].append({"key": "k", "op": "<=", "value": 1, **change})
+            with self.assertRaisesRegex(config.ConfigError, text):
+                config.parse(bad)
+
+    def test_a_proposed_rule_from_what_if_to_the_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = sample.write(Path(tmp) / "p", seed=5, sessions=6)
+            toml = folder / "workbench.toml"
+            cfg = config.load(toml)
+            data = dataset.collect(cfg)
+            st = cfg.strategy("Gap fade")
+            new = {"key": "stretch", "label": "Gap per unit of relative volume", "formula": "gap_pct / rvol", "op": "<=", "value": 12, "min": 0, "max": 60}
+            e = whatif.evaluate(cfg, data, "Gap fade", new_rule=new)
+            mine = [r for r in data["rows"] if cfg.strategies[r["s"]] is st]
+            stopped = [r for r in mine if r["o"] == "taken" and r["v"]["gap_pct"] / r["v"]["rvol"] > 12]
+            self.assertTrue(stopped and (e["newly_stopped"], e["newly_taken"], e["changed"]["taken -> stretch"]) == (len(stopped), 0, len(stopped)))
+            self.assertTrue(all(k.endswith("-> stretch") for k in e["changed"]), "it stops every signal that fails it, whatever the signal was logged as")
+            self.assertEqual(e["new_rule"], {**new, "step": 0.6, "unit": "", "missing": "pass"})
+            self.assertEqual(cfg.strategy("Gap fade").rules, st.rules, "scoring a rule adds nothing to the configuration")
+            loose = whatif.evaluate(cfg, data, "Gap fade", {"spread": 4.0}, new_rule=new)     # a signal the spread rule let through still meets the new rule
+            self.assertTrue(0 < loose["changed"].get("spread -> stretch", 0) and loose["newly_taken"] < whatif.evaluate(cfg, data, "Gap fade", {"spread": 4.0})["newly_taken"])
+            for bad, text in (({**new, "formula": "gap_pct / nothing"}, "which no signal of 'Gap fade' carries"), ({**new, "key": "spread"}, "must be unique"),
+                              ({**new, "colour": "red"}, "unknown key"), ({**new, "formula": "__import__('os')"}, "not allowed"), ({**new, "value": 99}, "between min"),
+                              ({"key": "k", "op": "<=", "value": 1}, "give 'column'"), ("gap_pct / rvol <= 12", "must be an object")):
+                with self.assertRaisesRegex(config.ConfigError, text):
+                    whatif.evaluate(cfg, data, "Gap fade", new_rule=bad)
+            # proposing it, approving it at the command line, and the next build
+            doc = proposals.submit(cfg, data, "Gap fade", reason="stretched gaps on thin volume fade badly", new_rule=new)
+            self.assertEqual((doc["rule"], doc["changes"], doc["exit"], doc["evidence"]["newly_stopped"]), (e["new_rule"], {}, None, len(stopped)))
+            self.assertEqual(doc["trials"]["tried"], 1)
+            self.assertEqual(cli.main(["proposals", str(toml)]), 0)
+            self.assertEqual(len(config.load(toml).strategy("Gap fade").rules), 3, "a proposal alone adds no rule")
+            proposals.decide(cfg, doc["id"], True, "me")
+            after = config.load(toml)
+            added = after.strategy("Gap fade").rules[-1]
+            self.assertEqual((added.key, added.always, added.conditions[0].column, added.conditions[0].value), ("stretch", True, "gap_pct / rvol", 12.0))
+            self.assertTrue(any("new rule 'stretch': gap_pct / rvol <= 12" in note for note in after.applied))
+            built = dataset.collect(after)
+            now = whatif.evaluate(after, built, "Gap fade")
+            self.assertEqual((now["newly_stopped"], now["proposed"]), (len(stopped), e["proposed"]), "once approved, the configured what-if is the proposal's")
+            (one,) = proposals.forward(config.load(toml, approved=False), built)["approved"]
+            self.assertEqual((one["rule"]["key"], one["seen"]["newly_stopped"] + one["since"]["newly_stopped"]), ("stretch", len(stopped)))
+            self.assertEqual(cli.main(["proposals", str(toml), "forward"]), 0)
+            g = graph.triples(after, built, "urn:t:")
+            self.assertIn(("urn:t:strategy/Gap-fade/rule/stretch/condition/stretch", graph.SW + "formula", "gap_pct / rvol"), g)
+            self.assertIn(("urn:t:strategy/Gap-fade/rule/stretch", graph.SW + "always", True), g)
+            # a rule that no longer fits is skipped with a note, never a crash
+            ledger = folder / "proposals" / "approved.json"
+            entries = json.loads(ledger.read_text(encoding="utf-8"))
+            ledger.write_text(json.dumps(entries + [{"id": "p-x", "strategy": "Gap fade", "rule": {**new, "key": "again", "formula": "a +"}}]), encoding="utf-8")
+            self.assertTrue(any("new rule skipped" in note for note in config.load(toml).applied))
+            ledger.write_text(json.dumps(entries), encoding="utf-8")
+            if NODE:
+                days = built["meta"]["sessions"]
+                page = dataset.render(built)
+                look = "(() => { const st = S[state.s], rows = inRange(); return {now: total(st, rows.filter(r => r._w === 'taken')), stopped: rows.filter(r => r.o === 'taken' && r._w === 'stretch').length, live: ELEMENTS.rules.innerHTML}; })()"
+                got = run_page(page, look, dict(s="Gap fade", **{"from": days[0], "to": days[-1]}))
+                self.assertEqual((got["stopped"], round(got["now"]["after"], 2)), (len(stopped), now["proposed"]["after_tax"]))
+                self.assertTrue("formula: gap_pct / rvol" in got["live"] and "tested on every signal" in got["live"])
+                moved = run_page(page, look, dict(s="Gap fade", vals={"stretch": 30.0, "spread": 4.0}, **{"from": days[0], "to": days[-1]}))
+                want = whatif.evaluate(after, built, "Gap fade", {"stretch": 30.0, "spread": 4.0})
+                self.assertEqual(round(moved["now"]["after"], 2), want["proposed"]["after_tax"])
+
+
 class ApiKeyMode(unittest.TestCase):
     """The optional way to ask a model: a key of the user's own, from an environment variable only. No test here
     touches the network: the transport is a stand-in that plays a scripted model."""
@@ -1272,12 +1425,15 @@ class AgentServer(unittest.TestCase):
             self.call(16, "what_if", strategy="gap fade", by_session=True),
             self.call(17, "sensitivity", strategy="gap fade"),
             self.call(18, "model_vs_real", strategy="gap fade"),
+            self.call(19, "what_if", strategy="gap fade", new_rule={"key": "stretch", "formula": "gap_pct / rvol", "op": "<=", "value": 12, "max": 60}),
+            self.call(20, "what_if", strategy="gap fade", new_rule={"key": "bad", "formula": "__import__('os').getcwd()", "op": "<=", "value": 1}),
+            self.call(21, "propose", strategy="gap fade", new_rule={"key": "stretch", "formula": "gap_pct / rvol", "op": "<=", "value": 12, "max": 60}, reason="stretched gaps"),
             {"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "workbench://graph.ttl"}},
             {"jsonrpc": "2.0", "id": 10, "method": "resources/subscribe", "params": {"uri": "workbench://summary"}},
             {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "approve", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 12, "method": "no/such"})
         by_id = {r["id"]: r for r in replies}
-        self.assertEqual(len(replies), 18, "the notification gets no reply")
+        self.assertEqual(len(replies), 21, "the notification gets no reply")
         init = by_id[1]["result"]
         self.assertEqual((init["protocolVersion"], init["capabilities"]["resources"]["subscribe"]), ("2025-03-26", True))
         names = [t["name"] for t in by_id[2]["result"]["tools"]]
@@ -1299,13 +1455,18 @@ class AgentServer(unittest.TestCase):
         self.assertEqual(text(7)["recorded"]["trials"]["tried"], 1, "proposing the setting just scored is not a second trial")
         self.assertEqual([b["bucket"] for b in text(18)["buckets"]], [name for name, _key, _why in gaps.BUCKETS])
         self.assertAlmostEqual(text(18)["gap"], text(18)["real"] - text(18)["modelled_net"], places=2)
+        self.assertEqual((text(19)["new_rule"]["formula"], text(19)["newly_taken"], text(21)["recorded"]["rule"]["key"]), ("gap_pct / rvol", 0, "stretch"))
+        self.assertGreater(text(19)["newly_stopped"], 0)
+        self.assertTrue(by_id[20]["result"]["isError"] and "not allowed" in by_id[20]["result"]["content"][0]["text"])
+        self.assertIn("fee_pct", text(3)["strategies"][0]["measures"])
         ranked = text(17)["ranking"]
         self.assertTrue(len(ranked) == 6 and all("points" not in e and e["verdict"] for e in ranked) and ranked[0]["moves"] >= ranked[-1]["moves"])
         for i, part in ((13, "outcomes are:"), (14, "no session"), (15, "null means none")):
             self.assertTrue(by_id[i]["result"]["isError"] and part in by_id[i]["result"]["content"][0]["text"], by_id[i])
         self.assertTrue(by_id[6]["result"]["isError"] and "outside the range" in by_id[6]["result"]["content"][0]["text"])
         self.assertEqual(text(7)["recorded"]["by"], "test client")
-        self.assertEqual([(p["status"], p["decision"]) for p in text(8)], [("proposed", None)])
+        self.assertEqual([(p["status"], p["decision"]) for p in text(8)], [("proposed", None)], "one at that point of the conversation")
+        self.assertEqual(len(config.load(self.toml).strategy("Gap fade").rules), 3, "proposing a rule added none")
         self.assertIn("a sw:Workbench", by_id[9]["result"]["contents"][0]["text"])
         self.assertEqual(by_id[10]["result"], {})
         self.assertEqual(by_id[11]["error"]["code"], -32602)

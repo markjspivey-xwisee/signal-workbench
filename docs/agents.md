@@ -18,6 +18,7 @@ The connection is a [Model Context Protocol](https://modelcontextprotocol.io) (M
 | score a change of thresholds or exit against the log, saving nothing | `what_if` |
 | see which setting moves the after-tax total most, and whether its best value is real or noise | `sensitivity` |
 | see why the real result differs from the modelled one: not filled, entry timing, slippage, exit, costs, size | `model_vs_real` |
+| score one more rule on the strategy, on a measure or a formula over measures, saving nothing | `what_if` with `new_rule` |
 | record a proposal, with a reason | `propose` |
 | see earlier proposals and how each was decided | `proposals` |
 | see how approved changes did on sessions nobody had looked at | `forward` |
@@ -33,6 +34,14 @@ A proposal is one JSON file in the `proposals` folder beside the configuration: 
 change, optionally another exit from the strategy's exit grid, who proposed it, and why. The evidence stored with it
 (totals as logged and as proposed, signals that change, the result session by session) is computed by the workbench
 over all sessions. The proposer does not supply it and cannot alter it.
+
+A proposal may also add **one new rule** to the strategy: a threshold on a column the signals already carry, or on
+a formula over such columns (`"gap_pct / rvol" <= 12`). A formula is arithmetic only (numbers, measure names,
+`+ - * /`, `min`, `max`, `abs`) and is never run as code: see "A rule on a formula" in
+[data-contract.md](data-contract.md). `what_if` scores a `new_rule` without saving it; `propose` records it. Once
+approved, the rule joins the strategy from the next build, marked `always`: tested on every signal, since no log
+ever applied it. It cannot read anything the signals do not already carry, and it cannot change what your trading
+system does.
 
 A person decides, at the command line:
 
@@ -232,4 +241,4 @@ that off). This mode has been tested against a scripted stand-in for the API, no
 Tested over stdin/stdout with Claude as the client, and over both transports with a scripted client. Protocol versions
 answered: 2025-06-18, 2025-03-26, 2024-11-05. Not built, on purpose: accounts and sign-in. This is software a trader
 runs for themselves. Not built yet: change notifications over HTTP, and proposals for whole new strategies (today a
-proposal changes thresholds and the exit of a strategy that exists).
+proposal changes thresholds and the exit of a strategy that exists, or adds one rule to it).

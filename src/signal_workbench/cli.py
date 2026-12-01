@@ -105,7 +105,8 @@ def main(argv=None):
                 found = proposals.read_all(cfg)
                 for d in found:
                     s = proposals.summary(d, private=True)
-                    print(f"{s['id']}  {s['status']:9}  {s['strategy']}: {s['changes'] or ''} {s['exit'] or ''}  after-tax {s['after_tax_as_logged']} -> {s['after_tax_proposed']}  by {s['by']}")
+                    rule = f" new rule {s['rule']['key']}: {s['rule'].get('formula') or s['rule'].get('column')} {s['rule']['op']} {s['rule']['value']:g}" if s.get("rule") else ""
+                    print(f"{s['id']}  {s['status']:9}  {s['strategy']}: {s['changes'] or ''} {s['exit'] or ''}{rule}  after-tax {s['after_tax_as_logged']} -> {s['after_tax_proposed']}  by {s['by']}")
                     if s.get("real_or_noise"):
                         print(f"    real or noise: {s['real_or_noise']['sentence']}")
                     for w in s.get("warnings", ()):
@@ -124,7 +125,8 @@ def main(argv=None):
                 found = proposals.forward(config_mod.load(args.config, approved=False), dataset.collect(cfg, reveal=True))["approved"]
                 usd = lambda v: "n/a" if v is None else f"{v:+,.2f}"
                 for e in found:
-                    what = ", ".join([f"{k} = {v:g}" for k, v in e["changes"].items()] + (["exit " + json.dumps(e["exit"])] if e["exit"] else []))
+                    what = ", ".join([f"{k} = {v:g}" for k, v in e["changes"].items()] + (["exit " + json.dumps(e["exit"])] if e["exit"] else [])
+                                     + ([f"new rule {e['rule']['key']}"] if e.get("rule") else []))
                     print(f"{e['id']}  {e['strategy']}: {what}")
                     if "cannot_score" in e:
                         print(f"    cannot be scored now: {e['cannot_score']}")

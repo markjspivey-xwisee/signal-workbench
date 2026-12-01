@@ -83,12 +83,14 @@ def triples(config: Config, data, base=DEFAULT_BASE):
             add(r, SW + "key", rule.key)
             add(r, RDFS + "label", rule.label)
             add(r, SW + "order", n)
+            if rule.always:
+                add(r, SW + "always", True)
             for c in rule.conditions:
                 ci = r + "/condition/" + _slug(c.id.split(".", 1)[-1])
                 add(r, SW + "condition", IRI(ci))
                 add(ci, TYPE, IRI(SW + "Condition"))
                 add(ci, RDFS + "label", c.label)
-                add(ci, SW + "column", c.column)
+                add(ci, SW + ("formula" if c.formula else "column"), c.column)
                 add(ci, SW + "op", c.op)
                 add(ci, SW + "value", c.value)
                 add(ci, SW + "min", c.min)
