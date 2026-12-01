@@ -90,6 +90,15 @@ table.pick tbody tr{cursor:pointer}table.pick tbody tr.open td{background:var(--
   <div class="plot" id="chart"><div class="tip"></div></div>
   <details><summary class="note">Show as a table</summary><div class="scroll"><table id="daytable"></table></div></details>
 </div>
+<div class="card" id="clockcard"><h2>Through the day: every session on one clock</h2>
+  <div class="bar" style="margin-bottom:8px"><label>Lines <select id="clockmode"><option value="sum">One pair of lines: all sessions added together by time of day</option><option value="each">One line per session, all on this chart</option></select></label>
+    <label id="clockshowwrap" hidden>Show <select id="clockshow"><option value="b">what-if</option><option value="a">as logged</option></select></label>
+    <label id="clockpickwrap" hidden>Highlight <select id="clockpick"></select></label></div>
+  <div class="legend" id="clocklegend"></div>
+  <div class="plot" id="clock"><div class="tip"></div></div>
+  <div class="note" id="clocknote"></div>
+  <details><summary class="note">Show as a table (one row per session)</summary><div class="scroll"><table id="clocktable"></table></div></details>
+</div>
 <div class="card" id="accountcard" hidden><h2>Account limits</h2>
   <div class="scroll"><table id="account"></table></div>
   <div class="note" id="accountnote"></div>
@@ -147,7 +156,7 @@ const amount = (v, unit) => unit === "clock" ? (v == null ? "" : clock(Math.roun
 const clock =m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
 const M = DATA.meta, S = DATA.strategies, ROWS = DATA.rows, DAYS = M.sessions, STEP = M.replay_step || 5, HELD = M.held_back || [];
 for (const st of S) st.conds = st.rules.flatMap(r => r.conds);
-const state = {tried: new Set(), sliding: false, open: null, cursor: null, s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
+const state = {tried: new Set(), sliding: false, open: null, cursor: null, rtime: null, clock: null, clockMode: "sum", clockShow: "b", clockPick: null, s: 0, from: DAYS[DAYS.length - 1], to: DAYS[DAYS.length - 1], vals: {}, exit: null, sort: ["d", 1], q: "", fo: "", anchor: true, gx: null, gy: null, rday: null, rslot: null};
 let timer = null;
 
 function label(st, key) {
@@ -425,6 +434,7 @@ function draw() {
       return `<tr><td><span class="chip ${k === "taken" ? "taken" : ""}">${esc(label(st, k))}</span></td><td class="r">${rows.filter(r => r.o === k).length}</td><td class="r">${w.length}</td>
         <td class="r ${cls(t.net)}">${t.priced ? money(t.net) : "–"}</td></tr>`; }).join("") + "</tbody>";
   drawDays(st, rows);
+  state.clock = dayCurves(st, rows);                     // drawn by drawReplay, which knows the replay's time
   drawAccount(st);
   drawGap(rows);
   drawSensitivity(st, rows);
@@ -622,6 +632,76 @@ function drawExitGrid(st, taken) {
   $("xnote").textContent = `After-tax result of the what-if taken signals under each stop and target, ${closing(st, st.times[c0])}. Configured: stop ${name(st.stops[la])}, target ${name(st.targets[lb])}. Click a cell to select that exit. The best cell of a grid flatters itself: it was picked after the fact.`;
 }
 
+// ---- Every session on one clock: the running modelled result through the day, x = time of day within the session.
+// One line per session, or all sessions added together at each time. Under the CONFIGURED exit, like the session
+// replay, whose marks these are. A session's line is flat at zero before its first entry and flat at its total after
+// its last exit, so every line ends on that session's total and the ends add up to the end of the summed line.
+function dayCurves(st, rows) {
+  const set = rows.filter(r => r.p && (r.o === "taken" || r._w === "taken"));
+  if (!set.length) return null;
+  const first = Math.min(...set.map(r => r.p[0])) - 1, last = Math.max(...set.map(r => r.p[0] + r.p[1].length - 1));
+  const slots = Array.from({length: last - first + 1}, (_, i) => first + i), days = [...new Set(set.map(r => r.d))].sort();
+  const cost = new Map(set.map(r => [r, [(measure(r, M.spread_column) ?? st.spread) / 100, size(st, r), fee(st, r)]]));
+  const value = (r, k) => { if (k < r.p[0]) return 0; const [spread, dollars, fees] = cost.get(r); return (r.p[1][Math.min(k - r.p[0], r.p[1].length - 1)] / 10000 - spread) * dollars - fees; };
+  const line = list => slots.map(k => { let t = 0; for (const r of list) t += value(r, k); return t; });
+  const a = {}, b = {};
+  for (const d of days) { const mine = set.filter(r => r.d === d); a[d] = line(mine.filter(r => r.o === "taken")); b[d] = line(mine.filter(r => r._w === "taken")); }
+  const add = by => slots.map((_, i) => { let t = 0; for (const d of days) t += by[d][i]; return t; });
+  return {slots, days, a, b, sumA: add(a), sumB: add(b)};
+}
+function drawClock(st) {
+  const C = state.clock, box = $("clock"), tip = box.querySelector(".tip"), each = state.clockMode === "each";
+  box.querySelector("svg")?.remove();
+  tip.style.display = "none";
+  $("clockmode").value = state.clockMode; $("clockshow").value = state.clockShow;
+  $("clockshowwrap").hidden = $("clockpickwrap").hidden = !each || !C;
+  if (!C) { $("clocklegend").innerHTML = ""; $("clocktable").innerHTML = ""; $("clocknote").textContent = "No taken signal with a modelled result in these sessions."; return; }
+  if (!C.days.includes(state.clockPick)) state.clockPick = null;
+  $("clockpick").innerHTML = `<option value="">no session</option>` + C.days.map(d => `<option${d === state.clockPick ? " selected" : ""}>${d}</option>`).join("");
+  const W = 720, H = 280, L = 56, R = 70, T = 12, B = 26, n = C.slots.length, last = n - 1, by = state.clockShow === "a" ? C.a : C.b;
+  const series = each ? C.days.map(d => ({name: d, vals: by[d]})) : [{name: "As logged", color: "var(--s1)", vals: C.sumA}, {name: "What-if", color: "var(--s2)", vals: C.sumB}];
+  const all = series.flatMap(s => s.vals), lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
+  const x = i => n === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / last, y = v => T + (hi - v) / span * (H - T - B);
+  const path = vals => vals.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join("");
+  const hours = C.slots.map((k, i) => [k, i]).filter(([k]) => (k * STEP) % 60 === 0), every = Math.max(1, Math.ceil(hours.length / 9));
+  const mark = state.rtime == null ? -1 : C.slots.indexOf(Math.round(state.rtime / STEP));
+  const faint = Math.max(0.22, Math.min(0.75, 9 / C.days.length)).toFixed(2), pick = state.clockPick, tone = state.clockShow === "a" ? "var(--s1)" : "var(--s2)";
+  const lines = each ? series.filter(s => s.name !== pick).map(s => `<path data-day="${s.name}" d="${path(s.vals)}" fill="none" stroke="var(--ink2)" stroke-width="1.3" stroke-linejoin="round" opacity="${pick ? Math.min(faint, 0.3) : faint}"/>`).join("")
+      + series.filter(s => s.name === pick).map(s => `<path data-day="${s.name}" d="${path(s.vals)}" fill="none" stroke="${tone}" stroke-width="2.6" stroke-linejoin="round"/><text x="${x(last) + 6}" y="${y(s.vals[last]) + 4}" font-size="11" fill="var(--ink2)">${money(s.vals[last])}</text>`).join("")
+    : series.map(s => `<path d="${path(s.vals)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`).join("")
+      + (() => { const e = series.map(s => y(s.vals[last])), gap = Math.abs(e[0] - e[1]) < 12 ? (e[0] <= e[1] ? -7 : 7) : 0; return series.map((s, k) => `<text x="${x(last) + 6}" y="${e[k] + 4 + (k ? -gap : gap)}" font-size="11" fill="var(--ink2)">${money(s.vals[last])}</text>`).join(""); })();
+  box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Running modelled result through the day, ${each ? "one line per session" : "all sessions added together"}, by time of day">
+    ${[lo, lo + span / 2, hi].map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${money(t)}</text>`).join("")}
+    <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>
+    ${hours.filter((_, j) => j % every === 0).map(([k, i]) => `<line x1="${x(i)}" x2="${x(i)}" y1="${H - B}" y2="${H - B + 4}" stroke="var(--axis)"/><text x="${x(i)}" y="${H - 6}" font-size="11" fill="var(--muted)" text-anchor="middle">${clock(k * STEP)}</text>`).join("")}
+    ${mark < 0 ? "" : `<line x1="${x(mark)}" x2="${x(mark)}" y1="${T}" y2="${H - B}" stroke="var(--ink2)" stroke-dasharray="3 3"/>`}
+    ${lines}<path class="near" fill="none" stroke="${tone}" stroke-width="2.6" stroke-linejoin="round" visibility="hidden"/><circle class="dot" r="4" fill="${tone}" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+    <line class="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"${each ? ' style="cursor:pointer"' : ""}/></svg>`);
+  const el = box.querySelector("svg"), cross = el.querySelector(".cross"), near = el.querySelector(".near"), dot = el.querySelector(".dot"), hit = el.querySelector(".hit");
+  const at = ev => { const r = el.getBoundingClientRect(), i = Math.max(0, Math.min(last, Math.round(n === 1 ? 0 : ((ev.clientX - r.left) / r.width * W - L) / (W - L - R) * last))), py = (ev.clientY - r.top) / r.height * H;
+    let best = series[0]; for (const s of series) if (Math.abs(y(s.vals[i]) - py) < Math.abs(y(best.vals[i]) - py)) best = s;
+    return {i, best, r}; };
+  hit.addEventListener("pointermove", ev => { const {i, best, r} = at(ev), time = clock(C.slots[i] * STEP);
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    if (each) { near.setAttribute("d", path(best.vals)); near.setAttribute("visibility", "visible"); dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(best.vals[i])); dot.setAttribute("visibility", "visible");
+      tip.innerHTML = `<b>${esc(best.name)}</b>${HELD.includes(best.name) ? " (held back)" : ""}<br>at ${time}: ${money(best.vals[i])}<br>the session: ${money(best.vals[last])}<br><span class="dim">click to keep it highlighted</span>`; }
+    else tip.innerHTML = `<b>${time}</b>` + series.map(s => `<br><span class="key" style="background:${s.color}"></span>${esc(s.name)} ${money(s.vals[i])}`).join("") + `<br><span class="dim">${C.days.length} session${C.days.length === 1 ? "" : "s"} added together</span>`;
+    tip.style.display = "block"; tip.style.left = Math.max(0, Math.min(x(i) / W * r.width + 12, r.width - 230)) + "px"; tip.style.top = "8px"; });
+  if (each) hit.addEventListener("click", ev => { const day = at(ev).best.name; state.clockPick = state.clockPick === day ? null : day; drawClock(st); saveHash(); });
+  el.addEventListener("pointerleave", () => { tip.style.display = "none"; for (const p of [cross, near, dot]) p.setAttribute("visibility", "hidden"); });
+  const word = state.clockShow === "a" ? "as logged" : "what-if";
+  $("clocklegend").innerHTML = each ? `<span><span class="key" style="background:var(--ink2)"></span>One line per session, ${word} (${C.days.length})</span>` + (pick ? `<span><span class="key" style="background:${tone}"></span>${pick}: ${money(by[pick][last])}</span>` : "")
+    : `<span><span class="key" style="background:var(--s1)"></span>As logged</span><span><span class="key" style="background:var(--s2)"></span>What-if</span>`;
+  const endA = C.sumA[last], endB = C.sumB[last];
+  $("clocknote").textContent = (each ? `Each line is one session's running modelled result, ${word}, against the time of day, so sessions can be compared on one clock. A line is flat at zero before the session's first entry and ends on the session's total; the ${C.days.length} ends add up to ${money(state.clockShow === "a" ? endA : endB)}. Move over a line to see its date, click to keep it highlighted, or pick a session above.`
+      : `At every ${STEP}-minute mark, the modelled result so far of ${C.days.length === 1 ? "the session" : `all ${C.days.length} sessions added together`}: the total across those days at each time of day, not one day. End of day: as logged ${money(endA)}, what-if ${money(endB)}.`)
+    + ` An open position is valued at the last minute close before the mark, after spread and fees.` + (mark < 0 ? "" : ` The dashed line is the time of the session replay below.`)
+    + (state.exit !== st.live ? " Like the session replay, this uses the configured exit, not the exit selected above." : "");
+  $("clocktable").innerHTML = `<thead><tr><th>Session</th><th class="r">As logged, end of day</th><th class="r">What-if, end of day</th><th class="r">Lowest on the way (${word})</th><th class="r">Highest (${word})</th></tr></thead><tbody>`
+    + C.days.map(d => `<tr><td>${d}${HELD.includes(d) ? " (held back)" : ""}</td><td class="r ${cls(C.a[d][last])}">${money(C.a[d][last])}</td><td class="r ${cls(C.b[d][last])}">${money(C.b[d][last])}</td><td class="r">${money(Math.min(...by[d]))}</td><td class="r">${money(Math.max(...by[d]))}</td></tr>`).join("")
+    + `<tr><td><b>All ${C.days.length}</b></td><td class="r"><b>${money(endA)}</b></td><td class="r"><b>${money(endB)}</b></td><td></td><td></td></tr></tbody>`;
+}
+
 // Session replay: the modelled result of one session through the day, under the CONFIGURED exit.
 function drawReplay(st) {
   const days = DAYS.filter(d => d >= state.from && d <= state.to);
@@ -633,7 +713,7 @@ function drawReplay(st) {
   const show = !!set.length;
   $("replay").style.display = $("rtable").style.display = show ? "" : "none";
   $("replayRange").disabled = $("play").disabled = !show;
-  if (!show) { $("rnote").textContent = "No taken signal with a modelled result in this session."; $("rclock").textContent = ""; stopPlay(); state.cursor = null; drawTrade(st); return; }
+  if (!show) { $("rnote").textContent = "No taken signal with a modelled result in this session."; $("rclock").textContent = ""; stopPlay(); state.cursor = state.rtime = null; drawClock(st); drawTrade(st); return; }
   const first = Math.min(...set.map(r => r.p[0])) - 1, lastSlot = Math.max(...set.map(r => r.p[0] + r.p[1].length - 1));
   const slots = Array.from({length: lastSlot - first + 1}, (_, i) => first + i);
   const value = (r, k) => {                              // net modelled dollars of one signal at mark k; null before it opens
@@ -658,6 +738,8 @@ function drawReplay(st) {
   $("rnote").textContent = `Marks every ${STEP} minutes. An open position is valued at the last minute close before the mark. Click a row, here or in the signals table, to chart that signal on its minute bars.`
     + (state.exit !== st.live ? " The replay always uses the configured exit, not the exit selected above." : "");
   state.cursor = state.rslot < slots.length - 1 ? k * STEP : null;     // at the end of the day nothing is still to come
+  state.rtime = k * STEP;
+  drawClock(st);
   drawTrade(st);
 }
 // ---- Trade replay: one position on its symbol's minute bars, with every leg, the exits and the real fills.
@@ -821,6 +903,9 @@ function saveHash() {
   if (state.exit !== st.live) view.exit = state.exit;
   if (!state.anchor) view.anchor = false;
   if (state.open != null) view.open = state.open;
+  if (state.clockMode === "each") view.lines = "each";
+  if (state.clockShow === "a") view.show = "logged";
+  if (state.clockPick) view.day = state.clockPick;
   try { history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(view))); } catch (e) { /* some viewers forbid it; the page works without */ }
 }
 function loadHash() {
@@ -836,6 +921,9 @@ function loadHash() {
     if (view.anchor === false) state.anchor = false;
     for (const c of st.conds) { const v = view.vals && view.vals[c.id]; if (typeof v === "number" && v >= c.min && v <= c.max) state.vals[c.id] = v; }
     if (Number.isInteger(view.exit) && view.exit >= 0 && view.exit < st.stops.length * st.targets.length * st.times.length) state.exit = view.exit;
+    if (view.lines === "each") state.clockMode = "each";
+    if (view.show === "logged") state.clockShow = "a";
+    if (DAYS.includes(view.day)) state.clockPick = view.day;
     const opened = ROWS.find(r => r.id === view.open && r.s === i);
     if (opened) { state.open = opened.id; state.rday = opened.d; }
   } catch (e) { /* no view in the address, or not one of ours */ }
@@ -879,6 +967,9 @@ document.addEventListener("change", ev => {
   else if (t.id === "fo") { state.fo = t.value; draw(); }
   else if (t.id === "anchor") { state.anchor = t.checked; draw(); }
   else if (t.id === "gx" || t.id === "gy") { state[t.id] = t.value; draw(); }
+  else if (t.id === "clockmode") { state.clockMode = t.value; drawClock(st); saveHash(); }
+  else if (t.id === "clockshow") { state.clockShow = t.value; drawClock(st); saveHash(); }
+  else if (t.id === "clockpick") { state.clockPick = t.value || null; drawClock(st); saveHash(); }
   else if (t.id === "rday") { state.rday = t.value; state.rslot = null; stopPlay(); drawReplay(st); }
   else if (["xs", "xt", "xe"].includes(t.id)) { state.exit = exitIndex(st, +$("xs").value, +$("xt").value, +$("xe").value); draw(); }
 });

@@ -751,6 +751,36 @@ class WhatIf(unittest.TestCase):
         self.assertEqual(run_page(page, "state.tried.size", view), 1)
         self.assertEqual(run_page(page, "state.tried.size"), 0, "the configured setting is not counted")
 
+    @needs_node
+    def test_every_session_on_one_clock(self):
+        """One line per session against the time of day: each ends on its session's total, and the ends add up."""
+        page, days = dataset.render(self.data), self.data["meta"]["sessions"]
+        look = ("(() => { const C = state.clock, n = C.slots.length - 1; return {slots: C.slots, days: C.days, endA: C.days.map(d => C.a[d][n]), endB: C.days.map(d => C.b[d][n]), "
+                "sumA: C.sumA[n], sumB: C.sumB[n], startB: C.days.map(d => C.b[d][0]), midSum: C.sumB[Math.floor(n / 2)], midEach: C.days.map(d => C.b[d][Math.floor(n / 2)]), "
+                "mode: state.clockMode, show: state.clockShow, pick: state.clockPick, note: ELEMENTS.clocknote.textContent, table: ELEMENTS.clocktable.innerHTML, "
+                "pickers: ELEMENTS.clockpickwrap.hidden, step: STEP}; })()")
+        for name, values in (("Gap fade", {"spread": 4.0}), ("Breakout", {"momentum.gap": 10.0}), ("Evening ladder", {"range": 1.0})):
+            st = self.cfg.strategy(name)
+            got = run_page(page, look, dict(s=name, vals=values, lines="each", day=days[1], **{"from": days[0], "to": days[-1]}))
+            rows = [r for r in self.data["rows"] if self.cfg.strategies[r["s"]] is st and "gx" in r]
+            self.assertEqual(got["slots"], list(range(got["slots"][0], got["slots"][-1] + 1)), "one mark after another")
+            for side, pick in (("endA", lambda r: r["o"] == "taken"), ("endB", lambda r: whatif.outcome(st, r, values) == "taken")):
+                for day, end in zip(got["days"], got[side]):
+                    gross, fees, _ = whatif.sums(self.cfg, st, [r for r in rows if r["d"] == day and pick(r)])
+                    self.assertAlmostEqual(end, gross - fees, places=6, msg=(name, side, day))
+            self.assertAlmostEqual(sum(got["endA"]), got["sumA"], places=6)
+            self.assertAlmostEqual(sum(got["endB"]), got["sumB"], places=6)
+            self.assertAlmostEqual(sum(got["midEach"]), got["midSum"], places=6, msg="and at every time of day on the way")
+            self.assertAlmostEqual(got["sumB"], whatif.evaluate(self.cfg, self.data, name, values)["proposed"]["net"], places=2)
+            self.assertTrue(all(v == 0 for v in got["startB"]), "nothing is open at the first mark")
+            self.assertEqual((got["mode"], got["show"], got["pick"], got["pickers"]), ("each", "b", days[1] if days[1] in got["days"] else None, False))
+            self.assertTrue("ends add up to" in got["note"] and f"All {len(got['days'])}" in got["table"])
+            evening = name == "Evening ladder"                   # its session starts the evening before: the marks run up to midnight
+            self.assertEqual((got["slots"][0] < 0, got["slots"][-1] * got["step"] <= 0), (evening, evening))
+        both = run_page(page, look, dict(s="Gap fade", show="logged", **{"from": days[2], "to": days[2]}))
+        self.assertEqual((both["mode"], both["show"], both["days"], both["pickers"]), ("sum", "a", [days[2]], True))
+        self.assertIn("the session", both["note"])
+
     def test_marks_and_stopped_without_a_figure(self):
         st = self.cfg.strategy("Gap fade")
         base = {"s": 0, "px": 5.0, "v": {"spread_pct": 3.0, "fee_pct": 0.5}}

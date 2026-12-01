@@ -42,6 +42,11 @@ A rule can hold several thresholds joined by "and" and "or".
 
 ![The two-rule grid, the exit grid and the session replay](docs/images/grids-replay.png)
 
+**Every session on one clock.** The running result against the time of day: all sessions added together, or one
+line per session so the days can be compared, with any one of them picked out.
+
+![All sessions by time of day: added together, and one line per session with one highlighted](docs/images/all-days-one-clock.png)
+
 **One position on its chart.** Click a signal and its minute bars open under the session replay: the entry, every
 leg of a scaled entry, where the configured exit closed it, the stop as it trailed, the real fill and close. The
 replay's slider shades what was still to come.
@@ -83,6 +88,8 @@ Select another exit and the chart shows both: here the configured 20% stop again
   taken signals replayed as one account in time order: what the limits would have forgone or saved.
 - **Model against real.** With real results: why they differ from the model, split into not filled, entry timing,
   entry slippage, exit, costs and size.
+- **Every session on one clock.** The running result against the time of day for all selected sessions: added
+  together, or one line per session so days can be compared.
 - **Session replay.** One session through the day in five-minute marks: what was open, what had closed, and the
   running result, with a play button.
 - **Trade replay.** Click a signal: its minute bars with entry, legs, exits, stop, target and time-exit lines, the
@@ -158,7 +165,7 @@ The formats are specified in [docs/data-contract.md](docs/data-contract.md).
 
 ## Status
 
-Version 0.7. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns,
+Version 0.7.1. The data contract, the vocabulary and the agent tools may still change before 1.0. You run it yourself, on your own data: there is no hosted service and no account. Not yet built: Parquet input, rules on text columns,
 scaling out of a position, and re-running a strategy's own pattern detection with other settings. The API-key mode
 has been tested against a stand-in for the API only.
 

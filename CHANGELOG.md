@@ -1,5 +1,11 @@
 # Changes
 
+## 0.7.1
+
+- **Every session on one clock.** A card that draws the running modelled result against the time of day for all
+  selected sessions at once: one pair of lines with the sessions added together, or one line per session to compare
+  days, with hover, click and a "Highlight" picker to tell them apart. Each line ends on its session's total.
+
 ## 0.7.0
 
 - **Real or noise.** Every what-if carries a verdict on its difference from the configured setting: a paired block

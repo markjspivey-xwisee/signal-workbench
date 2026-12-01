@@ -253,6 +253,26 @@ Beside each total, how bad it got on the way, from the net result (after spread 
 
 Two settings with the same total are not the same if one of them got there through a hole twice as deep.
 
+## Every session on one clock
+
+The card "Through the day: every session on one clock" draws the running modelled result against the **time of
+day**, for all the sessions in the selected range at once. Its "Lines" selector has two forms:
+
+- **One pair of lines: all sessions added together by time of day.** At each mark, the result so far of every
+  selected session added up, as logged and what-if. It shows at what time of day the result is made or given back.
+- **One line per session, all on this chart.** Each session is a line of its own on the same clock, so days can be
+  compared: what-if or as logged, chosen beside it. Move over a line for its date, its value at that time and its
+  total; click it, or pick it under "Highlight", to keep it standing out. With many sessions the other lines fade.
+
+A session's line is flat at zero before its first entry and ends on that session's total, so the line ends add up to
+the end of the summed line, and the same holds at every time on the way. The table under the chart lists each
+session's end, with its lowest and highest point.
+
+It follows the page's sessions, strategy and sliders. Like the session replay it uses the marks of the configured
+exit (`[model] replay_step`, five minutes unless changed), values an open position at the last minute close before
+the mark, and is after spread and fees. The dashed line is the session replay's time. With a `session_rollover` the
+clock starts the evening before: 22:00 comes before 09:30.
+
 ## Trade replay
 
 The session replay steps one session through the day. Click any row of it, or any row of the signals table, and the
