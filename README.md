@@ -18,7 +18,7 @@
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
   <img alt="Python 3.11 or later" src="https://img.shields.io/badge/python-3.11%2B-blue">
   <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-brightgreen">
-  <a href="CHANGELOG.md"><img alt="Version 0.7.1" src="https://img.shields.io/badge/version-0.7.1-informational"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.8.0" src="https://img.shields.io/badge/version-0.8.0-informational"></a>
 </p>
 
 <p align="center">
@@ -190,7 +190,7 @@ read from an environment variable only, never stored and never printed.
 | [Describing a strategy](docs/strategies.md) | sides, legs, exit styles, session clocks, formulas |
 | [Adapters](docs/adapters.md) | reading your own logs, broker export or market data |
 | [AI sessions](docs/agents.md) | connecting a chat session, proposals, the forward ledger, API-key mode |
-| [Knowledge graph](docs/graph.md) | strategies as data files, and the whole build as RDF |
+| [Knowledge graph](docs/graph.md) | strategies as data files, the whole build as RDF, and the [vocabulary](https://markjspivey-xwisee.github.io/signal-workbench/ns/) |
 | [Changes](CHANGELOG.md) | what each version added |
 
 ## What it is not
@@ -209,7 +209,7 @@ read from an environment variable only, never stored and never printed.
 
 ## Status
 
-Version 0.7.1. The data contract, the vocabulary and the agent tools may still change before 1.0. Not yet built:
+Version 0.8.0. The data contract, the vocabulary and the agent tools may still change before 1.0. Not yet built:
 Parquet input, rules on text columns, scaling out of a position, and re-running a strategy's own signal detection
 with other settings. The API-key mode has been tested against a stand-in for the API only.
 

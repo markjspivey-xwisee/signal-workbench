@@ -2,6 +2,7 @@
 import collections
 import contextlib
 import datetime as dt
+import importlib.util
 import json
 import tempfile
 import tomllib
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 import io
 import os
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -20,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import signal_workbench
 from signal_workbench import account, agent, cli, config, dataset, formula, gaps, graph, llm, proposals, sample, stats, trials, whatif
 from signal_workbench import model
 from signal_workbench.model import after_tax, grid_returns, path
@@ -680,6 +683,36 @@ class Graph(unittest.TestCase):
             self.assertEqual(cli.main(["graph", str(folder / "workbench.toml"), "-o", str(folder / "g.xml")]), 2)
             self.assertEqual(cli.main(["ontology", str(folder / "vocab")]), 0)
             self.assertTrue((folder / "vocab" / "signal-workbench.ttl").exists())
+
+    def test_the_namespace_and_what_is_published(self):
+        self.assertEqual(graph.SW, "https://w3id.org/signal-workbench/ns#")
+        root = Path(graph.__file__).parent.parent.parent
+        for file in [*root.glob("src/**/*.py"), *root.glob("src/**/*.ttl"), *root.glob("src/**/*.jsonld"), *root.glob("docs/*.md"), root / "README.md"]:
+            text = file.read_text(encoding="utf-8")
+            self.assertTrue("signal-workbench.invalid/ns" not in text or file.name == "graph.md", f"{file.name} still names the placeholder namespace")
+        turtle = (root / "src" / "signal_workbench" / "ontology" / "signal-workbench.ttl").read_text(encoding="utf-8")
+        for part in ("<https://w3id.org/signal-workbench/ns> a owl:Ontology", 'vann:preferredNamespaceUri "https://w3id.org/signal-workbench/ns#"', 'vann:preferredNamespacePrefix "sw"',
+                     "dcterms:license <https://spdx.org/licenses/MIT>", "dcterms:title", f'owl:versionInfo "{signal_workbench.__version__}"'):
+            self.assertIn(part, turtle)
+        context = json.loads((root / "src" / "signal_workbench" / "ontology" / "context.jsonld").read_text(encoding="utf-8"))
+        self.assertEqual(context["@context"]["sw"], graph.SW)
+        # what goes on the project's pages: the demo and the vocabulary, built together so neither is dropped
+        spec = importlib.util.spec_from_file_location("build_pages", root / "tools" / "build_pages.py")
+        pages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pages)
+        found = pages.terms(turtle)
+        declared = set(re.findall(r"(?m)^sw:(\w+) a owl:", turtle))
+        self.assertEqual({t[0] for t in found}, declared)
+        self.assertTrue(len(declared) > 50 and all(t[2] for t in found))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(pages.build(tmp), [".nojekyll", "index.html", "ns/context.jsonld", "ns/index.html", "ns/signal-workbench.ttl"])
+            page = (Path(tmp) / "ns" / "index.html").read_text(encoding="utf-8")
+            for name in declared:
+                self.assertIn(f'id="{name}"', page)
+            self.assertTrue("https://w3id.org/signal-workbench/ns#" in page and 'href="signal-workbench.ttl"' in page and 'href="context.jsonld"' in page)
+            self.assertNotRegex(page, r"<script|<link |src=")
+            self.assertEqual((Path(tmp) / "ns" / "signal-workbench.ttl").read_text(encoding="utf-8"), turtle)
+            self.assertIn('"rows":[', (Path(tmp) / "index.html").read_text(encoding="utf-8"))
 
     def test_turtle_terms(self):
         g = [("urn:a", graph.TYPE, graph.IRI(graph.SW + "Signal")), ("urn:a", graph.SW + "detail", 'say "hi"\nnow'), ("urn:a", graph.SW + "price", 2.0),

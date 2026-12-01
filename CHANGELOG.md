@@ -1,5 +1,16 @@
 # Changes
 
+## 0.8.0
+
+- **Breaking: the vocabulary has its real namespace**, `https://w3id.org/signal-workbench/ns#`, in place of the
+  placeholder `https://signal-workbench.invalid/ns#`. A graph or JSON-LD file written by 0.7 or earlier uses the old
+  name: write it again, or replace the prefix. Strategy files that point at `context.jsonld` need only the new copy of
+  that file (`signal-workbench ontology DIR`).
+- The vocabulary is published: a page for people, the Turtle and the JSON-LD context, on GitHub Pages behind a
+  permanent w3id.org address (see `docs/graph.md`). The ontology now states its title, description, licence, source
+  and preferred prefix.
+- `tools/build_pages.py` builds everything the project publishes (the demo page and the vocabulary files) in one go.
+
 ## 0.7.1
 
 - **Every session on one clock.** A card that draws the running modelled result against the time of day for all

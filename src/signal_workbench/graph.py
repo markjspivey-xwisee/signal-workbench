@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from .config import Config, clock
 
-SW = "https://signal-workbench.invalid/ns#"       # placeholder namespace: see docs/graph.md before publishing data
+SW = "https://w3id.org/signal-workbench/ns#"      # the vocabulary's namespace: a permanent address, see docs/graph.md
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 XSD = "http://www.w3.org/2001/XMLSchema#"

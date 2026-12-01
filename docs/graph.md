@@ -75,7 +75,7 @@ A signal's `sw:outcome` points at a node. When a rule stopped the signal, that n
 a signal to the threshold that stopped it is two steps:
 
 ```sparql
-PREFIX sw: <https://signal-workbench.invalid/ns#>
+PREFIX sw: <https://w3id.org/signal-workbench/ns#>
 SELECT ?symbol ?column ?op ?limit ?had WHERE {
   ?signal sw:symbol ?symbol ; sw:outcome ?rule ; sw:measure [ sw:column ?column ; sw:value ?had ] .
   ?rule sw:condition [ sw:column ?column ; sw:op ?op ; sw:value ?limit ] .
@@ -89,9 +89,28 @@ The vocabulary is `ontology/signal-workbench.ttl` in the package: classes `Workb
 
 - **Your data.** Every IRI minted for your data starts with `--base` (default `urn:signal-workbench:`). Give it a
   namespace you control if the graph will be joined with others.
-- **The vocabulary.** Its namespace is `https://signal-workbench.invalid/ns#`. That is a placeholder which never
-  resolves. Before data using it is published, the project needs a real namespace; changing it is a one-line edit in
-  `graph.py` and in the two ontology files.
+- **The vocabulary.** Its namespace is `https://w3id.org/signal-workbench/ns#`, usual prefix `sw`.
+
+### Where the vocabulary lives
+
+`https://w3id.org/signal-workbench/ns` is a permanent address. [w3id.org](https://w3id.org) keeps it and redirects
+it to files this project publishes on GitHub Pages, so the address can stay the same if the files ever move.
+
+| | Served directly at |
+|---|---|
+| a page for people: every class and property with its definition | `https://markjspivey-xwisee.github.io/signal-workbench/ns/` |
+| the vocabulary, Turtle | `https://markjspivey-xwisee.github.io/signal-workbench/ns/signal-workbench.ttl` |
+| the JSON-LD context for strategy files | `https://markjspivey-xwisee.github.io/signal-workbench/ns/context.jsonld` |
+
+The redirect was requested on 2026-11-30 and may take a day or two to go live. Until it does, the w3id.org address
+does not resolve and the files are at the addresses above. Nothing in the workbench fetches either: the namespace is
+a name, and the vocabulary ships with the package (`signal-workbench ontology DIR` copies it out).
+
+Up to version 0.7 the namespace was a placeholder, `https://signal-workbench.invalid/ns#`. A graph written by an
+earlier version uses that name; write it again with this version, or replace the prefix in the file.
+
+The published files are built by `python tools/build_pages.py OUT`, which writes the demo page and the `ns/` folder
+together; the `gh-pages` branch holds exactly that folder.
 
 ### What the graph is not
 

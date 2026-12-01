@@ -1,19 +1,27 @@
 # The signal-workbench vocabulary.
 #
-# NAMESPACE: https://signal-workbench.invalid/ns# is a placeholder (".invalid" never resolves). Choose a namespace
-# you control before publishing data that uses it, and replace it here and in graph.py.
+# NAMESPACE: https://w3id.org/signal-workbench/ns# is a permanent address (w3id.org) that redirects to this file's
+# published copy. A page for people is at the same address in a browser. See docs/graph.md.
 
-@prefix sw: <https://signal-workbench.invalid/ns#> .
+@prefix sw: <https://w3id.org/signal-workbench/ns#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix vann: <http://purl.org/vocab/vann/> .
 
-<https://signal-workbench.invalid/ns> a owl:Ontology ;
+<https://w3id.org/signal-workbench/ns> a owl:Ontology ;
     rdfs:label "Signal workbench vocabulary" ;
     rdfs:comment "Signals a trading system produced, the rules that decide them, and what became of each." ;
-    owl:versionInfo "0.7" .
+    dcterms:title "Signal workbench vocabulary" ;
+    dcterms:description "Classes and properties for the signals a trading system produced, the strategies and rules that decide them, the outcome of each signal, and proposals to change a rule." ;
+    dcterms:license <https://spdx.org/licenses/MIT> ;
+    dcterms:source <https://github.com/markjspivey-xwisee/signal-workbench> ;
+    vann:preferredNamespaceUri "https://w3id.org/signal-workbench/ns#" ;
+    vann:preferredNamespacePrefix "sw" ;
+    owl:versionInfo "0.8.0" .
 
 # ---------------------------------------------------------------- classes
 
