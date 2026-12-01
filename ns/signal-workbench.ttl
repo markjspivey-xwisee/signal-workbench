@@ -21,7 +21,7 @@
     dcterms:source <https://github.com/markjspivey-xwisee/signal-workbench> ;
     vann:preferredNamespaceUri "https://w3id.org/signal-workbench/ns#" ;
     vann:preferredNamespacePrefix "sw" ;
-    owl:versionInfo "0.8.0" .
+    owl:versionInfo "0.8.1" .
 
 # ---------------------------------------------------------------- classes
 
