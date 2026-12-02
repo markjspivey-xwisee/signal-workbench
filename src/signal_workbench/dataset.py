@@ -190,7 +190,7 @@ def _collect(config: Config, log):
     chart, kept = {}, 0
     for (day, symbol), (taken, first, last, mine) in sorted(charts.items(), key=lambda kv: (not kv[1][0], [-ord(c) for c in kv[0][0]], kv[0][1])):
         window = [b for b in mine if first <= b[0] <= last]
-        if kept + len(window) > config.chart_max_bars:
+        if not window or kept + len(window) > config.chart_max_bars:     # no bar inside the signal's window: nothing to draw
             continue
         kept += len(window)
         minutes = [b[0] for b in window]
