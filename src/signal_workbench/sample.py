@@ -184,6 +184,7 @@ def write(folder, seed=7, sessions=20):
     rnd = random.Random(seed)
     fills = random.Random(seed + 1000)                     # streams of their own, so the signals of a seed stay what they were
     evening = random.Random(seed + 2000)
+    hand = random.Random(seed + 3000)                       # which fills were partly closed by hand
     (folder / "workbench.toml").write_text(CONFIG, encoding="utf-8")
     (folder / "strategies").mkdir(exist_ok=True)
     (folder / "strategies" / "breakout.jsonld").write_text(json.dumps(BREAKOUT, indent=2) + "\n", encoding="utf-8")
@@ -218,7 +219,8 @@ def write(folder, seed=7, sessions=20):
                     qty = max(1, int(1500 * weight / price))
                     out = min(len(book[sym]) - 1, i + step + evening.randint(25, 95))
                     trades.append(dict(signal_id=sid, quantity=qty, entry_price=round(price * (1 + evening.gauss(0, 0.001)), 4), exit_price=book[sym][out][4],
-                                       fees=round(qty * 0.005 + 1, 2), entry_time=_when(day, minute + evening.choice((0, 0, 1))), exit_time=_when(day, book[sym][out][0])))
+                                       fees=round(qty * 0.005 + 1, 2), entry_time=_when(day, minute + evening.choice((0, 0, 1))), exit_time=_when(day, book[sym][out][0]),
+                                       outside=""))
         for sym in _symbols(rnd, rnd.randint(8, 14)):
             strategy = "Gap fade" if rnd.random() < 0.6 else "Breakout"
             start = round(rnd.lognormvariate(1.2, 0.8) + 0.4, 2)
@@ -250,8 +252,15 @@ def write(folder, seed=7, sessions=20):
                     exit_px = round(book[sym][out][4], 4)
                     late = fills.choice((0, 0, 0, 1, 1, 2))            # minutes between the signal and the fill
                     if fills.random() >= 0.06:                         # a few taken signals were never filled: they have no trade row
-                        trades.append(dict(signal_id=sid, quantity=qty, entry_price=entry, exit_price=exit_px, fees=round(qty * 0.005 + 1, 2),
-                                           entry_time=_when(day, min(959, minute + late)), exit_time=_when(day, book[sym][out][0])))
+                        row = dict(signal_id=sid, quantity=qty, entry_price=entry, exit_price=exit_px, fees=round(qty * 0.005 + 1, 2),
+                                   entry_time=_when(day, min(959, minute + late)), exit_time=_when(day, book[sym][out][0]), outside="")
+                        if qty >= 2 and hand.random() < 0.12:          # half of it closed by hand, earlier, outside the strategy's orders
+                            early = min(len(book[sym]) - 1, i + hand.randint(5, 40))
+                            part = qty // 2
+                            trades.append(dict(row, quantity=qty - part, fees=round((qty - part) * 0.005 + 1, 2)))
+                            row = dict(row, quantity=part, exit_price=round(book[sym][early][4], 4), fees=round(part * 0.005, 2),
+                                       exit_time=_when(day, book[sym][early][0]), outside="1")
+                        trades.append(row)
         with open(folder / "bars" / f"{day.isoformat()}.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(("symbol", "time", "open", "high", "low", "close", "volume"))

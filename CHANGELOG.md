@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- **Closed outside.** A trade row may be marked `outside`: closed by hand, or by another tool, not by the
+  strategy's own orders. In "Model against real" (the page card and `model_vs_real`) the exit gap of those shares is
+  a bucket of its own, "Closed outside", so the strategy's own exits can be judged apart from exits made around it.
+  CSV: an `outside` column (`1`, `true`, `yes`); Python: `Trade(outside=True)`. The sample closes a few fills partly
+  by hand.
+
 ## 0.8.1
 
 - **Fixed on Windows:** a fresh install could not read any time zone ("not a known time zone name"), because

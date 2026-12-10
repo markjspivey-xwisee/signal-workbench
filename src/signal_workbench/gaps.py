@@ -11,7 +11,9 @@ is split so that the buckets add up to it exactly:
     no_fill          the signal has no real result: the model counted a trade that did not happen
     entry_timing     the market moved between the signal and the minute of the fill (needs the fill's time)
     entry_slippage   the fill price against the market in that minute
-    exit_mismatch    the real exit price against the modelled exit price
+    exit_mismatch    the real exit price against the modelled exit price, on the shares the strategy closed itself
+    closed_outside   the same, on the shares closed outside the strategy's own orders (by hand, or by another tool):
+                     trade rows marked `outside`
     cost             real fees against the modelled spread and fee
     size             the real position against the modelled notional
     unexplained      the trade row gives a result and no prices, so nothing can be split
@@ -26,6 +28,7 @@ BUCKETS = (("no_fill", "n", "Not filled: the model counted a signal that has no 
            ("entry_timing", "t", "Entry timing: the market moved between the signal and the fill"),
            ("entry_slippage", "e", "Entry slippage: the fill price against the market in that minute"),
            ("exit_mismatch", "x", "Exit: the real exit price against the modelled exit price"),
+           ("closed_outside", "o", "Closed outside: the exit of shares closed by hand or by another tool, against the modelled exit"),
            ("cost", "c", "Costs: real fees against the modelled spread and fee"),
            ("size", "z", "Size: the real position against the modelled notional"),
            ("unexplained", "u", "Not broken down: the trade row gives a result and no prices"))
@@ -38,7 +41,8 @@ def split(side, price, bps, notional, model_costs, fill, market=None):
     bps             its modelled return under the configured exit, in basis points
     notional        the modelled position in dollars; model_costs: the modelled spread and fee in dollars
     fill            None when the signal has no real result, else a dict: q (quantity filled, 0 when the trade rows
-                    give only a result), entry and exit (average prices), fees, other (results given without prices)
+                    give only a result), entry and exit (average prices), fees, other (results given without prices),
+                    and optionally qo and exit_o: the quantity closed outside the strategy's own orders, at that average price
     market          the market price in the minute of the fill, when its time is known"""
     sign = -1.0 if side == "short" else 1.0
     r = bps / 10000
@@ -49,7 +53,11 @@ def split(side, price, bps, notional, model_costs, fill, market=None):
         out = {"u": fill["other"]}
         if q:
             market = price if market is None else market
-            out.update(t=sign * (price - market) * q, e=sign * (market - fill["entry"]) * q, x=sign * (fill["exit"] - price * (1 + sign * r)) * q,
+            modelled_exit = price * (1 + sign * r)
+            qo = fill.get("qo") or 0.0
+            closed_outside = sign * (fill.get("exit_o", 0.0) - modelled_exit) * qo if qo else 0.0
+            out.update(t=sign * (price - market) * q, e=sign * (market - fill["entry"]) * q,
+                       x=sign * (fill["exit"] - modelled_exit) * q - closed_outside, o=closed_outside,
                        c=model_costs - fill["fees"], z=r * (price * q - notional))
         else:
             out["u"] -= r * notional - model_costs

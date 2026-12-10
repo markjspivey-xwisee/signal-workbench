@@ -54,6 +54,10 @@ One row per taken signal: `signal_id`, and either `pnl`, or `quantity`, `entry_p
 Two more optional columns, `entry_time` and `exit_time`, say when it was filled and when it was closed. With them
 the gap to the model is split further (see "Model against real") and the fills are drawn on the trade chart.
 
+An optional `outside` column (`1`, `true` or `yes`) marks a row closed outside the strategy's own orders: by hand, or
+by another tool. Its exit is counted apart as "Closed outside". When part of a position was closed by hand, give that
+part a row of its own with its own `quantity` and `exit_price`.
+
 ## workbench.toml
 
 ```toml
@@ -311,7 +315,8 @@ tool show the buckets over the selected sessions.
 | Not filled | the signal has no row in the trades table: the model counted a trade that did not happen |
 | Entry timing | the market moved between the signal and the minute of the fill. Needs `entry_time`; the market price is the open of that minute's bar |
 | Entry slippage | the fill price against the market in that minute (against the signal price when the fill has no time) |
-| Exit | the real exit price against the modelled exit price |
+| Exit | the real exit price against the modelled exit price, on the shares the strategy closed itself |
+| Closed outside | the same, on the shares closed outside the strategy's own orders (trade rows marked `outside`). A large figure here says the account's result reflects exits the strategy did not make, so the model cannot be expected to match it |
 | Costs | real `fees` against the modelled spread and fee |
 | Size | the real position against the modelled notional, at the modelled return |
 | Not broken down | the trade row gives `pnl` and no prices, so nothing can be split |

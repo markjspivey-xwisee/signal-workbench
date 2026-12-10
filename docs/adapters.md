@@ -73,10 +73,12 @@ class BrokerFills:
         yield Trade(signal_id="s0001", pnl=12.34)
         # or: Trade(signal_id=..., quantity=100, entry_price=5.10, exit_price=4.80, fees=1.25,
         #           entry_time=filled_at, exit_time=closed_at)     # optional, timezone-aware datetimes
+        # shares closed by hand or by another tool: a row of their own with outside=True
 ```
 
 With the two times, the gap between the model and the real result is split into entry timing and entry slippage,
-and the fills are marked on the trade chart.
+and the fills are marked on the trade chart. With `outside=True` on the rows closed outside the strategy's own
+orders, their exit gap is shown apart as "Closed outside".
 
 Matching fills to signals is the adapter's job: only it knows how your broker's records relate to your signals.
 

@@ -581,6 +581,7 @@ function drawAccount(st) {
 }
 const GAPS = [["n", "Not filled", "The model counted a signal that has no real result"], ["t", "Entry timing", "The market moved between the signal and the minute of the fill"],
   ["e", "Entry slippage", "The fill price against the market in that minute"], ["x", "Exit", "The real exit price against the modelled exit price"],
+  ["o", "Closed outside", "The exit of shares closed by hand or by another tool, against the modelled exit"],
   ["c", "Costs", "Real fees against the modelled spread and fee"], ["z", "Size", "The real position against the modelled notional"],
   ["u", "Not broken down", "The trade row gives a result and no prices"]];
 function drawGap(rows) {

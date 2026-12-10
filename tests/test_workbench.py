@@ -171,6 +171,18 @@ class ModelAgainstReal(unittest.TestCase):
         self.assertEqual(gaps.split("long", 10.0, 500, 1000.0, 5.0, dict(q=0.0, entry=0.0, exit=0.0, fees=0.0, other=30.0)), {"u": -15.0})
         self.assertEqual(gaps.split("long", 10.0, 0, 1000.0, 0.0, dict(q=100.0, entry=10.0, exit=10.0, fees=0.0, other=0.0)), {})
 
+    def test_closed_outside_is_counted_apart(self):
+        # the FILL above, but 40 of its 120 shares closed by hand at 10.20 (the other 80 at 10.50: 10.40 on average).
+        # Modelled exit 10.50. The 80: no exit gap. The 40: (10.20 - 10.50) x 40 = -12, all of it "closed outside".
+        fill = dict(self.FILL, qo=40.0, exit_o=10.2)
+        got = gaps.split("long", 10.0, 500, 1000.0, 5.0, fill, market=10.05)
+        self.assertEqual(got, {"t": -6.0, "e": -6.0, "o": -12.0, "c": 2.0, "z": 10.0})
+        self.assertAlmostEqual(sum(got.values()), 33 - 45, msg="the buckets still add up to the gap")
+        # short, all of it bought back by hand: the whole exit gap moves to "closed outside"
+        short = gaps.split("short", 10.0, 500, 1000.0, 5.0, dict(q=100.0, entry=9.9, exit=9.6, fees=5.0, other=0.0, qo=100.0, exit_o=9.6), market=9.95)
+        self.assertEqual(short, {"t": -5.0, "e": -5.0, "o": -10.0})
+        self.assertEqual([k for _n, k, _w in gaps.BUCKETS].index("o"), [k for _n, k, _w in gaps.BUCKETS].index("x") + 1)
+
     def test_on_the_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = sample.write(Path(tmp) / "p", seed=5, sessions=6)
@@ -186,6 +198,8 @@ class ModelAgainstReal(unittest.TestCase):
             out = gaps.buckets(cfg, data, "Gap fade")
             by = {b["bucket"]: b for b in out["buckets"]}
             self.assertTrue(by["no_fill"]["signals"] and by["entry_timing"]["signals"] and by["exit_mismatch"]["signals"] and not by["unexplained"]["signals"])
+            self.assertTrue(by["closed_outside"]["signals"], "the sample closes a few fills partly by hand")
+            self.assertIn("outside", (folder / "trades.csv").read_text(encoding="utf-8").splitlines()[0].split(","))
             mine = [r for r in taken if cfg.strategies[r["s"]].name == "Gap fade"]
             self.assertEqual((out["signals_taken"], out["compared"]), (len(mine), sum(1 for r in mine if "gap" in r)))
             self.assertAlmostEqual(out["modelled_net"], whatif.total(cfg, cfg.strategy("Gap fade"), [r for r in mine if "gap" in r])["net"], delta=0.5)

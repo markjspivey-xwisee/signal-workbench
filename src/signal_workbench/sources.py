@@ -59,6 +59,8 @@ class Trade:
     fees: float = 0.0
     entry_time: dt.datetime | None = None     # when it was filled and when it was closed, timezone-aware. Optional: with
     exit_time: dt.datetime | None = None      # them the gap to the model can be split further, and the fills are charted
+    outside: bool = False                     # closed outside the strategy's own orders (by hand, or by another tool): its
+                                              # exit gap is counted apart, as "closed outside". Give such shares a row of their own
 
 
 def open_text(path):
@@ -184,7 +186,7 @@ class CsvBars:
 
 class CsvTrades:
     """Real results, one row per taken signal. Columns: signal_id and either pnl, or quantity + entry_price +
-    exit_price. Optional: fees, entry_time, exit_time."""
+    exit_price. Optional: fees, entry_time, exit_time, outside (1/true/yes: closed outside the strategy's own orders)."""
 
     def __init__(self, path, config: Config, **_options):
         self.path, self.config = Path(path), config
@@ -198,7 +200,8 @@ class CsvTrades:
                 when = lambda column: parse_time(row[column], self.config.timezone, f"{self.path} row {n}") if (row.get(column) or "").strip() else None
                 yield Trade(signal_id=(row["signal_id"] or "").strip(), pnl=_float(row.get("pnl")), quantity=_float(row.get("quantity")),
                             entry_price=_float(row.get("entry_price")), exit_price=_float(row.get("exit_price")), fees=_float(row.get("fees")) or 0.0,
-                            entry_time=when("entry_time"), exit_time=when("exit_time"))
+                            entry_time=when("entry_time"), exit_time=when("exit_time"),
+                            outside=(row.get("outside") or "").strip().lower() in ("1", "true", "yes", "y"))
 
 
 class CachedBars:

@@ -74,7 +74,7 @@ def _collect(config: Config, log):
             if t.signal_id not in side_of:
                 continue
             pnl = t.pnl
-            fill = fills.setdefault(t.signal_id, dict(q=0.0, entry=0.0, exit=0.0, fees=0.0, other=0.0, t_in=None, t_out=None))
+            fill = fills.setdefault(t.signal_id, dict(q=0.0, entry=0.0, exit=0.0, fees=0.0, other=0.0, t_in=None, t_out=None, qo=0.0, exit_o=0.0))
             if pnl is not None:
                 fill["other"] += pnl                              # a result given outright: there are no prices to split
             elif None not in (t.quantity, t.entry_price, t.exit_price):
@@ -83,11 +83,15 @@ def _collect(config: Config, log):
                 pnl = (-move if side_of[t.signal_id] == "short" else move) * q - t.fees
                 fill.update(q=fill["q"] + q, entry=fill["entry"] + q * t.entry_price, exit=fill["exit"] + q * t.exit_price, fees=fill["fees"] + t.fees,
                             t_in=min(filter(None, (fill["t_in"], t.entry_time)), default=None), t_out=max(filter(None, (fill["t_out"], t.exit_time)), default=None))
+                if t.outside:                                     # shares closed outside the strategy's own orders
+                    fill.update(qo=fill["qo"] + q, exit_o=fill["exit_o"] + q * t.exit_price)
             if pnl is not None:
                 real[t.signal_id] = round(real.get(t.signal_id, 0.0) + pnl, 2)
         for fill in fills.values():                               # several rows for one signal: the average prices of the whole fill
             if fill["q"]:
                 fill["entry"], fill["exit"] = fill["entry"] / fill["q"], fill["exit"] / fill["q"]
+            if fill["qo"]:
+                fill["exit_o"] /= fill["qo"]
 
     held = sorted(by_day)[-config.hold_back:] if config.hold_back else []
     if held:
